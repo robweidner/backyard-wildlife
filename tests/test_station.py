@@ -38,6 +38,68 @@ class StationTests(unittest.TestCase):
         self.station = listener.Listener(self.args, NAMES, self.root)
         self.station.fresh = self.now
 
+    def test_possible_call_only_exposes_a_temporary_timestamp(self):
+        s = self.station
+        for i in range(2):
+            s.observe(self.now - 3 + i * 3, i * 3, PCM, (A, 0.7), {}, None, None)
+        s.observe(self.now + 3, 6, PCM, None, {}, None, None)
+        self.assertEqual(
+            s.snapshot("/matches", self.now + 9),
+            {
+                "at": self.now,
+                "events": [],
+                "background": [],
+                "clips": [],
+                "possible": self.now,
+            },
+        )
+        self.assertNotIn("possible", s.snapshot("/matches", self.now + 10))
+        self.assertFalse(s.history.exists())
+        self.assertFalse(s.birds)
+        self.assertFalse(s.matches.display or s.matches.recording)
+
+    def test_background_hint_gives_way_to_a_match(self):
+        s = self.station
+        s.observe(self.now - 3, 0, PCM, None, {A: 0.8}, None, None)
+        self.assertEqual(s.snapshot("/matches", self.now)["possible"], self.now - 3)
+        s.observe(self.now, 3, PCM, (A, 0.7), {A: 0.8}, None, None)
+        packet = s.snapshot("/matches", self.now)
+        self.assertNotIn("possible", packet)
+        self.assertEqual(packet["background"], [[self.now, A]])
+        self.assertEqual(packet["clips"], [])
+        self.assertNotIn("possible", s.history.read_text())
+
+    def test_invalid_windows_and_capture_failure_clear_the_hint(self):
+        s = self.station
+        weak = (False, (A, 0.6), {}, None)
+        speech = (True, None, {}, None)
+
+        def samples(*_):
+            clipped = b"\xff\x7f" + PCM[2:]
+            for i, raw in enumerate(
+                [PCM, PCM, PCM, bytes(len(PCM)), PCM, clipped, PCM]
+            ):
+                stamp = self.now + i * 3
+                yield 100 + i * 3, stamp, raw
+                self.assertEqual(
+                    "possible" in s.snapshot("/matches", stamp), i % 2 == 0
+                )
+            raise OSError("Microphone unavailable")
+
+        with (
+            patch.object(models, "Model", return_value=SimpleNamespace(np=np)),
+            patch.object(listener, "frames", samples),
+            patch.object(listener, "temperature", return_value=65),
+            patch.object(
+                listener.overlap,
+                "analyze",
+                side_effect=[weak, weak, speech, weak, weak, weak],
+            ),
+            self.assertRaises(OSError),
+        ):
+            s.run()
+        self.assertNotIn("possible", s.snapshot("/matches", self.now + 18))
+
     def test_repeats_and_background_are_separate_from_recordings(self):
         s = self.station
         s.observe(self.now - 3, 0, PCM, (A, 0.97), {A: 0.97, B: 0.83}, None, None)
@@ -73,14 +135,30 @@ class StationTests(unittest.TestCase):
 
     def test_guard_and_dog_expiry(self):
         s = self.station
-        s.observe(self.now, 3, PCM, None, {}, "dog", {"pulses": 4, "khz": 32.0})
+        s.observe(self.now, 3, PCM, None, {A: 0.85}, "dog", {"pulses": 4, "khz": 32.0})
         self.assertEqual(s.replay(True, str(self.now))[:4], b"RIFF")
         self.assertGreater(s.guard, time.monotonic())
+        self.assertNotIn("possible", s.snapshot("/matches", self.now))
+        guard = s.guard
+        s.speaker_test()
+        self.assertEqual(s.guard, guard)
         self.assertEqual(
             s.snapshot("/bat-watch", self.now)["events"], [[self.now, 4, 32.0]]
         )
         s.prune(self.now + 86400)
         self.assertFalse(s.dogs or s.animals or s.bats)
+
+    def test_speaker_test_guards_even_without_clips(self):
+        self.args.clips = False
+        s = self.station
+        s.observe(self.now, 0, PCM, (A, 0.8), {A: 0.8}, None, None)
+        before = time.monotonic()
+        s.speaker_test()
+        self.assertGreaterEqual(s.guard, before + 4)
+        self.assertLessEqual(s.guard, time.monotonic() + 4)
+        self.assertFalse(s.matches.display or s.matches.recording)
+        self.assertNotIn("possible", s.snapshot("/matches", self.now))
+        self.assertFalse(s.history.exists())
 
     def test_replay_encoder(self):
         for cue, frames in ((True, 177600), (False, 144000)):
@@ -103,7 +181,7 @@ class StationTests(unittest.TestCase):
         with (
             patch.object(models, "Model", return_value=model),
             patch.object(listener, "frames", samples),
-            patch.object(listener.overlap, "scan", return_value=result) as scan,
+            patch.object(listener.overlap, "analyze", return_value=result) as scan,
             patch.object(listener, "temperature", side_effect=[80, 72]),
         ):
             self.station.run()
@@ -140,19 +218,27 @@ class StationTests(unittest.TestCase):
             thread = threading.Thread(target=app.serve_forever, daemon=True)
             thread.start()
 
-            def get(path, headers):
+            def request(method, path, headers, body=None):
                 conn = http.client.HTTPConnection(app.host, timeout=3)
-                conn.request("GET", path, headers=headers)
+                conn.request(method, path, headers=headers, body=body)
                 result = conn.getresponse()
                 body = result.read()
                 conn.close()
                 return result.status, body
+
+            def get(path, headers):
+                return request("GET", path, headers)
 
             headers = {
                 "Sec-Fetch-Site": "same-origin",
                 "Authorization": "Bearer " + app.key,
             }
             try:
+                self.assertEqual(request("POST", "/speaker-test", {})[0], 403)
+                self.assertEqual(
+                    request("POST", "/speaker-test", headers, b"!")[0], 400
+                )
+                self.assertEqual(request("POST", "/speaker-test", headers), (204, b""))
                 self.assertEqual(get("/", {})[0], 200)
                 for path in (
                     "/matches",

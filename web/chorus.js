@@ -21,7 +21,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
         <h2 id="rosterTitle">Birds in the yard</h2></div>
         <button id="closeRoster">Close</button></div>
       <div id="rosterList"></div>
-      <div class="help">Each species appears once. A background match is another possible caller in the same three seconds. Louder birds can hide quieter ones.</div>
+      <div class="help">Each species appears once. Possible calls stay out of the count. A background match is another possible caller in the same three seconds. Louder birds can hide quieter ones.</div>
     </dialog>
     <dialog id="birdQuiz" aria-labelledby="quizTitle">
       <div class="line">
@@ -133,6 +133,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
         };
         group.append(b);
       }
+      b.classList.toggle("justMatched", row[0] > now - 10 && row[0] <= now + 3);
       const active = id === current[1];
       b.setAttribute("aria-pressed", String(active));
       b.lastChild.lastChild.textContent =
@@ -161,6 +162,10 @@ window.createChorus = function ({ sound, draw, isBackground }) {
   // advances the spotlight, so busy or alternating calls cannot take it over.
   setInterval(() => {
     if (history || document.hidden || !current) return;
+    for (const b of flock.querySelectorAll(".justMatched")) {
+      if (!(recent.get(b.dataset.taxon)?.row[0] > Date.now() / 1000 - 10))
+        b.classList.remove("justMatched");
+    }
     const now = Date.now();
     if ([...recent.values()].some((g) => g.row[0] <= now / 1000 - span)) {
       draw();
@@ -291,6 +296,70 @@ window.createChorus = function ({ sound, draw, isBackground }) {
     });
   };
 
+  // The pulse means that a new microphone window arrived. It is not a
+  // volume meter. Only a recent model result can turn it into a bird cue.
+  const status = $("status"),
+    badge = $("badge");
+  let lastReading, refreshCue;
+  function listening(data) {
+    clearTimeout(refreshCue);
+    if (!data || !status.classList.contains("live")) {
+      delete status.dataset.cue;
+      lastReading = undefined;
+      return;
+    }
+    const now = Date.now() / 1000;
+    const fresh = (t) =>
+      Number.isInteger(t) && t <= data.at && t <= now + 3 && t > now - 10;
+    const latest = data.events.at(-1);
+    const matched = fresh(latest?.[0]);
+    const possible =
+      fresh(data.possible) && (!matched || data.possible > latest[0]);
+    const checked = fresh(data.at);
+    const cue = !checked
+      ? "waiting"
+      : possible
+        ? "possible"
+        : matched
+          ? "matched"
+          : "listening";
+    const label = {
+      waiting: "Checking mic…",
+      possible: "Possible bird",
+      matched: "Bird matched",
+      listening: "Listening",
+    }[cue];
+    status.dataset.cue = cue;
+    if (badge.textContent !== label) badge.textContent = label;
+    if (
+      checked &&
+      lastReading !== data.at &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      status.animate(
+        [
+          { boxShadow: "0 0 0 0 #fff6c9aa" },
+          { boxShadow: "0 0 0 0.48em #fff6c900" },
+        ],
+        900,
+      );
+    lastReading = data.at;
+    if (!recent.size && !strip.hidden)
+      flock.textContent =
+        {
+          possible: "Possible bird call · Waiting for a clearer match",
+          waiting: "Waiting for the microphone",
+          listening: "Listening for a clear match",
+        }[cue] || "";
+    if (checked) {
+      const until = possible ? data.possible : matched ? latest[0] : data.at;
+      refreshCue = setTimeout(
+        () => listening(data),
+        Math.ceil((until + 10 - now) * 1000) + 1,
+      );
+    }
+  }
+
   function render(events, picked, online) {
     const now = Date.now() / 1000;
     const before = current?.[1];
@@ -305,14 +374,19 @@ window.createChorus = function ({ sound, draw, isBackground }) {
       quiz.close();
     strip.hidden = history || !online;
     $("recentBirds").disabled = !current;
-    $("chorusCount").textContent = recent.size + " species";
+    $("chorusCount").textContent = recent.size
+      ? recent.size + " species"
+      : "No IDs";
+    $("recentBirds").lastElementChild.textContent = recent.size
+      ? "Last 5 min ›"
+      : "Last 5 min";
     $("cycle").hidden = recent.size < 2;
     $("cycle").textContent = held ? "Resume" : "Pause";
     $("cycle").setAttribute("aria-pressed", String(held));
     if (!current) {
       flock.replaceChildren();
       if (roster.open) roster.close();
-      if (online) flock.textContent = "Listening for the next call";
+      if (online) flock.textContent = "Listening for a clear match";
       if (online && !history) {
         const latest = events.at(-1)?.[1];
         sound.focus(
@@ -352,6 +426,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
 
   return {
     render,
+    listening,
     get current() {
       return current;
     },
@@ -359,6 +434,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
       return !!current && !history;
     },
     clear() {
+      listening(null);
       recent.clear();
       current = null;
       lastClip = null;

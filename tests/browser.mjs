@@ -34,7 +34,8 @@ try {
   const finch = [current - 60, "Haemorhous mexicanus", "House Finch"];
   let demo = false;
   let offline = false;
-  let update;
+  let update, possible;
+  let tests = 0;
   await page.route("**/*", async (route) => {
     const request = route.request();
     const { origin: host, pathname } = new URL(request.url());
@@ -67,6 +68,7 @@ try {
                 json: {
                   at: current,
                   update,
+                  possible,
                   events: [finch, jay, wren],
                   clips: demo ? [] : [[wren[0], wren[1], token]],
                   background: [jay.slice(0, 2)],
@@ -89,6 +91,10 @@ try {
             events: [[current - 120, 7, 32]],
           },
         });
+      case "/speaker-test":
+        assert.equal(request.method(), "POST");
+        tests++;
+        return route.fulfill({ status: 204 });
       case "/dog-sample":
       case "/replay":
         replays.push([
@@ -111,8 +117,22 @@ try {
   await expect(find("#chorusCount")).toHaveText("3 species");
   await expect(find("#updateNotice")).toBeHidden();
   await expect(find("#bird")).toHaveText(wren[2]);
+  await expect(find("#badge")).toHaveText("Bird matched");
+  await expect(find("#flock .justMatched")).toHaveCount(2);
+  possible = current;
+  await find("#retry").click();
+  await expect(find("#badge")).toHaveText("Possible bird");
+  await expect(find("#chorusCount")).toHaveText("3 species");
+  await find("#sound").click();
+  await find("#speakerTest").click();
+  await expect(find("#speakerTest")).toHaveText("Test speaker");
+  assert.equal(tests, 1);
+  assert.deepEqual(replays, []);
+  await expect(find("#auto")).toHaveAttribute("aria-pressed", "false");
+  await find("#done").click();
   await page.clock.fastForward(12000);
   await expect(find("#bird")).toHaveText(jay[2]);
+  await expect(find("#badge")).toHaveText("Checking mic…");
   await expect(find("#count")).toContainText("Background match");
   await expect(find("#replay")).toBeHidden();
   await find("#info").click();

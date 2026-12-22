@@ -134,6 +134,7 @@ class Listener:
         self.history = folder / "history.json"
         self.lock = threading.Lock()
         self.fresh = self.last = self.checked = 0
+        self.possible = 0
         self.guard = self.next_play = 0
         self.birds = OrderedDict()
         self.dogs = OrderedDict()
@@ -173,11 +174,12 @@ class Listener:
     def snapshot(self, path, now):
         with self.lock:
             if not now - 15 < self.fresh <= now + 3 or self.pause.exists():
+                self.possible = 0
                 return None
             self.prune(now)
             if path == "/matches":
                 active = {(t, name) for t, name, _ in self.rows}
-                return {
+                packet = {
                     "at": self.fresh,
                     "events": [[t, n, self.names.get(n, n)] for t, n, _ in self.rows],
                     "background": [[t, n] for t, n, bg in self.rows if bg],
@@ -187,6 +189,9 @@ class Listener:
                         if (t, n) in active
                     ],
                 }
+                if self.possible and now - 10 < self.possible <= now:
+                    packet["possible"] = self.possible
+                return packet
             bats = path == "/bat-watch"
             events = (
                 [row[:] for row in reversed(self.bats)]
@@ -202,6 +207,15 @@ class Listener:
                 "last": self.last,
                 "events": events,
             }
+
+    def _guard_playback(self, duration):
+        self.guard = max(self.guard, time.monotonic() + duration)
+        self.matches = overlap.Matches()
+        self.possible = 0
+
+    def speaker_test(self):
+        with self.lock:
+            self._guard_playback(4)
 
     def replay(self, dog, ref):
         with self.lock:
@@ -224,12 +238,17 @@ class Listener:
                     raise ValueError("Clip expired")
                 cue = flag == "1"
             self.next_play = time.monotonic() + 1.5
-            self.guard = time.monotonic() + audio.GUARD
-            self.matches = overlap.Matches()
+            self._guard_playback(audio.GUARD)
         return encode(pcm, cue)
 
-    def observe(self, stamp, seconds, pcm, primary, birds, animal, bat):
+    def observe(self, stamp, seconds, pcm, winner, birds, animal, bat):
+        primary = overlap.eligible_primary(winner, birds)
         visible, record = self.matches.observe(seconds, primary, birds)
+        # A brief hint can survive quiet windows, but a match supersedes it.
+        if visible:
+            self.possible = 0
+        elif winner or birds:
+            self.possible = stamp
         for name in visible:
             self.rows.append([stamp, name, not primary or primary[0] != name])
         if self.args.clips and record:
@@ -268,27 +287,32 @@ class Listener:
                         with self.lock:
                             self.fresh = int(utc)
                             if end - 3 <= self.guard:
+                                self.possible = 0
                                 continue
                         values = model.np.frombuffer(raw, dtype="<i2")
                         if (
                             values.min() in (-32768, values.max())
                             or values.max() == 32767
                         ):
+                            with self.lock:
+                                self.possible = 0
                             continue
                         pcm = bat_signal.bird_pcm(raw) if self.wide else raw
                         temp = temperature()
                         self.hot = temp is not None and temp >= (74 if self.hot else 78)
-                        speech, primary, birds, animal = overlap.scan(
+                        speech, winner, birds, animal = overlap.analyze(
                             model, pcm, week(utc), self.args.overlap and not self.hot
                         )
                         if speech:
+                            with self.lock:
+                                self.possible = 0
                             continue
                         bat = bat_signal.detect(raw) if self.wide else None
                         with self.lock:
                             if end - 3 > self.guard and not self.pause.exists():
                                 # Every contiguous frame spans exactly three seconds.
                                 self.observe(
-                                    int(utc), i * 3, pcm, primary, birds, animal, bat
+                                    int(utc), i * 3, pcm, winner, birds, animal, bat
                                 )
                 return
             except (OSError, ValueError) as exc:
@@ -300,3 +324,6 @@ class Listener:
                 )
                 self.wide = False
                 self.matches = overlap.Matches()
+            finally:
+                with self.lock:
+                    self.possible = 0

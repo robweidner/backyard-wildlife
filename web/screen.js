@@ -438,7 +438,7 @@ function present(data) {
   packet = data;
   showUpdate(data.update);
   sound.update(data, picked);
-  if (config.demo) $("clipStatus").textContent = "";
+  if (config.demo || config.clips === false) $("clipStatus").textContent = "";
   if (changed && guidePanel.open) {
     if (rows.some((r) => sameEvent(r, selected))) updateInfo();
     else guidePanel.close();
@@ -446,14 +446,13 @@ function present(data) {
   if (changed && panel.open) logbook();
   $("status").classList.toggle("live", !config.demo);
   $("activity").disabled = false;
-  $("badge").textContent = config.demo
-    ? "Demo · Simulated"
-    : "Live · Listening";
+  if (config.demo) $("badge").textContent = "Demo · Simulated";
   footer = config.demo
     ? "Sample matches · Mic off"
     : "Last reading " + clock.format(data.at * 1000);
   $("footer").textContent = notice || footer;
   draw();
+  chorus?.listening(data);
 }
 async function poll() {
   if (document.hidden) return;
@@ -499,10 +498,11 @@ async function poll() {
       config = settings;
       $("place").textContent = config.name;
       startYard(config);
-      if (config.demo) {
+      if (config.demo || config.clips === false) {
         $("liveOption").hidden = $("chimeOption").hidden = true;
-        $("warning").textContent =
-          "Demo mode uses simulated matches. The microphone is off.";
+        $("warning").textContent = config.demo
+          ? "Demo mode uses simulated matches. The microphone is off."
+          : "Recording is off. Enable --clips at startup to replay new calls.";
       }
     }
     const data = await read("matches");
@@ -526,7 +526,7 @@ async function poll() {
   } finally {
     clearTimeout(timeout);
     if (current === revision && !document.hidden)
-      refresh = setTimeout(poll, Math.max(1000, 4000 - (Date.now() - start)));
+      refresh = setTimeout(poll, Math.max(1100, 1800 - (Date.now() - start)));
   }
 }
 function suspend() {
