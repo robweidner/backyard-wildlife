@@ -31,6 +31,94 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     if (ctx.state !== "running") ctx.resume().catch(() => mute());
     return ctx;
   }
+  // A synthetic test must never request a recording or grant auto-play consent.
+  const test = document.documentElement.hasAttribute("data-yard")
+    ? document.createElement("button")
+    : null;
+  let tone, testing;
+  function cancelTest() {
+    testing?.abort();
+    testing = null;
+    tone?.stop();
+    tone = null;
+    if (test) {
+      test.textContent = "Test speaker";
+      test.disabled = false;
+    }
+  }
+  if (test) {
+    test.id = "speakerTest";
+    test.textContent = "Test speaker";
+    test.setAttribute("aria-live", "polite");
+    el("done").before(test);
+    el("liveOption").querySelector("small").textContent =
+      "Play new recordings only. Possible calls stay quiet.";
+    el("chimeOption").firstElementChild.textContent =
+      "Chime before a recording";
+    test.onclick = async () => {
+      if (test.disabled || document.hidden) return;
+      const request = new AbortController();
+      testing = request;
+      test.disabled = true;
+      test.textContent = "Checking…";
+      stop();
+      try {
+        const context = audio();
+        const deadline = setTimeout(() => request.abort(), 1800);
+        try {
+          await context.resume();
+          if (request.signal.aborted) throw Error();
+          const res = await fetch("speaker-test", {
+            method: "POST",
+            headers,
+            mode: "same-origin",
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "error",
+            signal: request.signal,
+          });
+          if (
+            request.signal.aborted ||
+            res.status !== 204 ||
+            context !== ctx ||
+            context.state !== "running" ||
+            !mix.open ||
+            document.hidden
+          )
+            throw Error();
+        } finally {
+          clearTimeout(deadline);
+        }
+        const source = context.createOscillator(),
+          gain = context.createGain();
+        const start = context.currentTime + 0.12;
+        source.frequency.value = 523.25;
+        source.frequency.setValueAtTime(659.25, start + 0.34);
+        for (const t of [start, start + 0.34]) {
+          gain.gain.setValueAtTime(0, t);
+          gain.gain.linearRampToValueAtTime(0.085, t + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.31);
+        }
+        source.connect(gain).connect(context.destination);
+        test.textContent = "Playing…";
+        source.onended = () => {
+          gain.disconnect();
+          if (testing !== request) return;
+          tone = testing = null;
+          test.textContent = "Test speaker";
+          test.disabled = false;
+        };
+        tone = source;
+        source.start(start);
+        source.stop(start + 0.68);
+      } catch {
+        if (testing !== request) return;
+        testing = null;
+        test.textContent = "Retry test";
+        test.disabled = false;
+      }
+    };
+  }
   function volume() {
     if (bus)
       bus.gain.setTargetAtTime(
@@ -65,7 +153,17 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     el(id).setAttribute("aria-pressed", String(on));
   }
   function render() {
-    el("sound").textContent = timer || auto ? "Sound on" : "Sound";
+    el("sound").textContent = test
+      ? auto
+        ? timer
+          ? "Calls + piano"
+          : "Calls on"
+        : timer
+          ? "Piano on"
+          : "Sound"
+      : timer || auto
+        ? "Sound on"
+        : "Sound";
     toggle("music", !!timer);
     toggle("auto", auto);
     toggle("chime", cue);
@@ -89,6 +187,7 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     op?.quiz?.("stopped");
   }
   function mute() {
+    cancelTest();
     clearInterval(timer);
     timer = null;
     auto = allowed = false;
@@ -188,6 +287,7 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     action();
   };
   mix.onclose = () => {
+    cancelTest();
     pending = null;
     el("allow").hidden = true;
   };

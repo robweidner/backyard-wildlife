@@ -28,7 +28,7 @@ def _views(x, overlap):
 
 
 def analyze(model, pcm, week_number, overlap=True):
-    """Retain the original full-window winner for existing recorder policies."""
+    """Include a plausible full-window winner for the temporary listening cue."""
     if len(pcm) != 288000:
         raise ValueError("Expected three seconds of mono signed 16-bit 48 kHz PCM")
     np = model.np
@@ -49,8 +49,10 @@ def analyze(model, pcm, week_number, overlap=True):
             best = np.maximum(best, scores)
 
     animal = ANIMALS.get(label) if score >= 0.60 else None
-    winner = (label, score) if _bird(label) else None
     prior = model.occurrence(week_number)
+    winner = None
+    if score >= 0.5 and _bird(label) and prior.get(label, 0) >= 0.03:
+        winner = (label, score)
     birds = {}
     for i in np.flatnonzero(best >= 0.8) if overlap else [index]:
         name = model.labels[i]
@@ -60,12 +62,17 @@ def analyze(model, pcm, week_number, overlap=True):
     return False, winner, birds, animal
 
 
+def eligible_primary(winner, birds):
+    """Only full-window scores meeting the match floor can authorize replay."""
+    if winner and winner[1] >= 0.8 and winner[0] in birds:
+        return winner
+    return None
+
+
 def scan(model, pcm, week_number, overlap=True):
     """Return speech veto, eligible full-window winner, best bird scores and animal."""
-    speech, primary, birds, animal = analyze(model, pcm, week_number, overlap)
-    if primary and (primary[1] < 0.8 or primary[0] not in birds):
-        primary = None
-    return speech, primary, birds, animal
+    speech, winner, birds, animal = analyze(model, pcm, week_number, overlap)
+    return speech, eligible_primary(winner, birds), birds, animal
 
 
 class Matches:

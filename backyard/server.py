@@ -78,7 +78,8 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, code, body=b"", mime="text/plain"):
         self.send_response(code)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(body)))
+        if code != 204:
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "private, no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -143,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
             or "Transfer-Encoding" in self.headers
         ):
             return self.respond(400)
+        if self.path == "/speaker-test":
+            self.server.station.speaker_test()
+            return self.respond(204)
         dog = self.path == "/dog-sample"
         if not dog and self.path != "/replay":
             return self.respond(404)

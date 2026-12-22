@@ -19,6 +19,16 @@ Open the private URL printed in the terminal in a recent Chromium browser on tha
 
 The demo simulates a calling group and uses example coordinates. It contains no recordings. Tap the species count to see the last five minutes. Tap a bird to hold its card, then **Resume** to rotate every 12 seconds. **Show yard** hides the controls.
 
+## Read the listening indicator
+
+On a live station, **Listening** pulses when a new three-second microphone reading arrives. **Possible bird** appears in amber for up to ten seconds. The listener saw evidence of a call but has no firm identification. These hints never add a species, a log entry or a recording. **Bird matched** highlights the species in green. The five-minute count includes only matched species. **No IDs** means no species met the match rule in that period. **Ignoring playback** means the listener is briefly skipping its own sound. **Checking mic** means the readings have stopped arriving on time.
+
+## Hear the touchscreen
+
+On Raspberry Pi OS with ALSA, run `python3 tools/display.py` in a second terminal. Paste the private station URL into that Chromium window. The launcher selects HDMI when one Pi output reports audio support. Otherwise it keeps the browser default. Other apps keep their own output settings.
+
+Open **Sound** and tap **Test speaker**. Listen for two short notes. The test uses no recordings. If you hear nothing, check the display's speakers and volume. To hear recorded calls, first enable `--clips` when you start the listener. Turn on **New calls** and approve playback for this visit. This plays new recordings as they arrive. Possible calls and matches without recordings stay quiet. After a reload, enable playback again.
+
 ## Listen on a Pi
 
 Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. A Pi 4 or newer is recommended for the extra audio passes. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.

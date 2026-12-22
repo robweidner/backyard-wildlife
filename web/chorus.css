@@ -454,3 +454,59 @@
     align-self: start;
   }
 }
+
+/* Each highlight follows the microphone clock and expires independently. */
+#status.live[data-cue] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11em;
+  white-space: nowrap;
+  background: #d7ebd7;
+}
+#status.live[data-cue="playback"],
+#status.live[data-cue="waiting"] {
+  background: #edebdc;
+}
+#status.live[data-cue="playback"]::before,
+#status.live[data-cue="waiting"]::before {
+  background: #6f7368;
+}
+#status.live[data-cue="possible"] {
+  background: #ffe2a7;
+  color: #493210;
+}
+#status.live[data-cue="possible"]::before {
+  width: 0.15em;
+  height: 1.07em;
+  margin: 0 0.85em 0 0.32em;
+  border-radius: 1em;
+  background: #965c11;
+  box-shadow:
+    -0.3em 0 0 -0.02em #965c11,
+    0.3em 0 0 -0.02em #965c11;
+}
+#status.live[data-cue="matched"] {
+  background: #bffaab;
+}
+#status.live[data-cue="matched"]::before {
+  content: "✓";
+  width: auto;
+  height: auto;
+  background: none;
+  font-weight: 800;
+}
+#flock button.justMatched {
+  box-shadow: inset 0 0 0 0.18em #aceda8;
+}
+#flock button.justMatched small {
+  color: #cdf7bd;
+}
+#flock button.justMatched[aria-pressed="true"] small {
+  color: #18552b;
+}
+@media (max-aspect-ratio: 5/4) {
+  #status.live[data-cue] {
+    min-width: 0;
+  }
+}

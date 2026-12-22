@@ -61,6 +61,9 @@ class Demo:
     def replay(self, dog, args):
         raise ValueError("No recordings in the demo")
 
+    def speaker_test(self):
+        """The demo has no microphone to guard against the browser's tone."""
+
 
 def check(names):
     files = static_files()
@@ -166,6 +169,7 @@ def main():
         "latitude": args.latitude,
         "longitude": args.longitude,
         "demo": args.demo,
+        "clips": bool(args.clips and not args.demo),
     }
     with session():
         if args.demo:

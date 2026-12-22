@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from backyard.overlap import Matches, scan
+from backyard.overlap import Matches, analyze, scan
 
 A = "Cardinalis cardinalis"
 B = "Cyanocitta cristata"
@@ -28,6 +28,26 @@ SECOND = [-4, 5, -4, -5, -5, -5, -5]
 
 
 class OverlapTests(unittest.TestCase):
+    def test_possible_winner_has_its_own_floor_and_region_filter(self):
+        for index, logit, expected in (
+            (0, 0, (A, 0.5)),
+            (0, -0.01, None),
+            (2, 2, None),  # uncommon in the current week and region
+            (3, 2, None),  # speech
+            (4, 2, None),  # dog
+            (5, 2, None),  # squirrel
+            (6, 2, None),  # engine
+        ):
+            with self.subTest(index=index, logit=logit):
+                scores = [-5] * 7
+                scores[index] = logit
+                engine = model(scores)
+                _, winner, birds, _ = analyze(engine, FRAME, 1, False)
+                self.assertEqual(winner, expected)
+                self.assertFalse(birds)
+                self.assertEqual(engine.infer.call_count, 1)
+                self.assertIsNone(scan(model(scores), FRAME, 1, False)[1])
+
     def test_independent_scores_in_one_window(self):
         engine = model(FULL, FIRST, SECOND)
         speech, primary, birds, animal = scan(engine, FRAME, 12)
