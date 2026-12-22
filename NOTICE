@@ -1,0 +1,7 @@
+Backyard Wildlife
+Copyright 2026 Rob Weidner and contributors
+
+Original code is licensed under the Apache License, Version 2.0.
+Guide photographs remain under their individual licenses. See web/guide/Credits.txt.
+BirdNET models and label data are obtained separately. They are not covered by this
+repository's code license. See the model terms in README.md.
