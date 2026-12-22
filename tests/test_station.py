@@ -235,6 +235,50 @@ class StationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             models.verify("Model_FP16.tflite", fake)
 
+    def test_weather_is_an_authenticated_opt_in(self):
+        with patch("backyard.weather.Weather") as provider:
+            for demo, enabled in [(True, True), (False, False), (False, True)]:
+                with server.Display(
+                    Demo(NAMES),
+                    {"demo": demo, "weather": enabled, "latitude": 0, "longitude": 0},
+                ) as app:
+                    thread = threading.Thread(
+                        target=app.serve_forever, args=(0.01,), daemon=True
+                    )
+                    thread.start()
+
+                    def get(headers):
+                        conn = http.client.HTTPConnection(app.host, timeout=2)
+                        conn.request("GET", "/weather", headers=headers)
+                        response = conn.getresponse()
+                        body = response.read()
+                        conn.close()
+                        return response.status, body
+
+                    try:
+                        headers = {
+                            "Authorization": "Bearer " + app.key,
+                            "Sec-Fetch-Site": "same-origin",
+                        }
+                        self.assertEqual(get({})[0], 403)
+                        self.assertEqual(
+                            get(headers | {"Sec-Fetch-Site": "cross-site"})[0], 403
+                        )
+                        provider.return_value.get.assert_not_called()
+                        if demo or not enabled:
+                            self.assertEqual(get(headers)[0], 404)
+                            provider.assert_not_called()
+                        else:
+                            provider.return_value.get.return_value = None
+                            self.assertEqual(get(headers)[0], 503)
+                            provider.return_value.get.return_value = {"temperature": 21}
+                            status, body = get(headers)
+                            self.assertEqual(status, 200)
+                            self.assertEqual(json.loads(body), {"temperature": 21})
+                    finally:
+                        app.shutdown()
+                        thread.join(2)
+
     def test_station_endpoints_and_advisory(self):
         names = json.loads((server.WEB / "names.json").read_text())
         (self.root / "sunset.jpg").write_bytes(b"fixture")

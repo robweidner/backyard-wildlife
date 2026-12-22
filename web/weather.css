@@ -1,0 +1,150 @@
+#weather {
+  position: relative;
+  margin-left: auto;
+  flex: none;
+  font-size: max(13px, 1.35vw);
+}
+#weather:not([hidden]) + #time {
+  margin-left: 0;
+}
+#weatherNow {
+  display: grid;
+  grid-template-columns: 1.9em auto minmax(6em, auto);
+  grid-template-rows: 1.35em 1.25em;
+  column-gap: 0.45em;
+  font: inherit;
+  border: none;
+  border-radius: 0.6em;
+  padding: 0.13em 0.4em;
+  color: #fffaec;
+  background: #061d205e;
+  text-align: left;
+}
+#weatherNow:hover,
+#weatherNow:focus-visible {
+  background: #08362fcc;
+}
+#weatherIcon,
+#degrees {
+  grid-row: span 2;
+}
+#weatherIcon {
+  width: 100%;
+  color: #ffdf9a;
+}
+#degrees {
+  font-size: 1.34em;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+#sky {
+  font-weight: 600;
+  align-self: end;
+}
+#weatherSource {
+  position: absolute;
+  right: 0.5em;
+  bottom: 0.24em;
+  width: 7.32em;
+  font-size: 0.82em;
+  line-height: 1.4;
+  color: #f4e4bc;
+  text-underline-offset: 0.15em;
+}
+#conditions {
+  width: min(92vw, 37em);
+  max-height: 90dvh;
+  padding: 1.7em;
+  font-size: clamp(16px, 1.55vw, 26px);
+}
+#conditions .line {
+  justify-content: space-between;
+  flex-direction: row;
+}
+#conditions h2 {
+  font-size: 2.1em;
+}
+#conditions button {
+  font-size: 0.95em;
+  padding: 0.65em 1em;
+  white-space: nowrap;
+  min-height: 44px;
+}
+#reported {
+  color: #ffdfa4;
+  margin: 0.1em 0 1.4em;
+}
+#outlook {
+  font:
+    normal 1.9em/1.15 Georgia,
+    serif;
+}
+#conditions dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1em;
+  margin: 1.35em 0 1em;
+  padding: 1.2em 0;
+  border-block: 1px solid #fff4;
+}
+#conditions dl div {
+  flex: 1;
+  min-width: max-content;
+}
+#conditions dt {
+  color: #cae6d1;
+  font-size: 0.94em;
+}
+#conditions dd {
+  margin: 0.15em 0 0;
+  font-size: 1.32em;
+  font-weight: 550;
+}
+#sourceNote {
+  font-size: 0.86em;
+  color: #edebd8;
+}
+#sourceNote a {
+  color: #ffe2a4;
+  text-underline-offset: 0.2em;
+}
+@media (aspect-ratio > 5/4) {
+  header:has(#weather:not([hidden])) #place {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  header:has(#weather:not([hidden])) :is(#time, .brand, #status) {
+    flex-shrink: 0;
+  }
+  #updateNotice:not([hidden]) ~ #weather {
+    font-size: 1.16vw;
+  }
+}
+@media (max-aspect-ratio: 5/4) {
+  #weather {
+    order: 2;
+    margin-left: 0;
+    font-size: max(14px, 2vw);
+  }
+  header:has(#weather:not([hidden])) #place {
+    flex: auto;
+    width: auto;
+    max-width: calc(100% - 14em);
+  }
+}
+@media (max-width: 510px) {
+  #conditions {
+    padding: 1.2em;
+  }
+  #conditions h2 {
+    font-size: 1.7em;
+  }
+  #conditions dl {
+    gap: 0.85em;
+  }
+  #conditions dd {
+    font-size: 1.15em;
+  }
+}

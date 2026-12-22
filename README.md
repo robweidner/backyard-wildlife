@@ -2,14 +2,14 @@
 
 Turn a Raspberry Pi and a USB microphone into a local field guide. Watch recent species rotate across the screen, tap a bird for a listening tip, or play **Name that bird** with clips from your own yard.
 
-**0.1 source preview.** The display and listener run on the same computer. This edition has no cloud account, household-specific artwork, remote TV pairing or phone access. A self-contained demo runs without a microphone, model downloads or third-party Python packages.
+**[v0.1.1 source preview](https://github.com/robweidner/backyard-wildlife/releases/tag/v0.1.1)** The display and listener run on the same computer. This edition has no cloud account, household-specific artwork, remote TV pairing or phone access. A self-contained demo runs without a microphone, model downloads or third-party Python packages.
 
 ## Try the demo
 
-On Linux or macOS with Python 3.11 or newer, run the following commands.
+On Linux or macOS with Python 3.11 or newer, extract the [source ZIP](https://github.com/robweidner/backyard-wildlife/releases/download/v0.1.1/backyard-wildlife-v0.1.1-source.zip). Open a terminal in the extracted folder. Run the two Python commands below. To use Git instead, run all four commands.
 
 ```sh
-git clone https://github.com/robweidner/backyard-wildlife.git
+git clone --branch v0.1.1 https://github.com/robweidner/backyard-wildlife.git
 cd backyard-wildlife
 python3 -m backyard --check
 python3 -m backyard --demo
@@ -17,7 +17,7 @@ python3 -m backyard --demo
 
 Open the private URL printed in the terminal in a recent Chromium browser on that computer. Keep the full URL private. The page removes its session key from the address bar. To reconnect, use the original URL from the terminal. Press Ctrl+C to stop.
 
-The demo simulates a calling group and uses example coordinates. It contains no recordings. Tap the species count to see the last five minutes. Tap a bird to hold its card, then **Resume** to rotate every 12 seconds. **Show yard** hides the controls.
+The demo simulates birds and weather and uses example coordinates. It contains no recordings. Tap the species count to see the last five minutes. Tap a bird to hold its card, then **Resume** to rotate every 12 seconds. **Show yard** hides the controls.
 
 ## Read the listening indicator
 
@@ -63,7 +63,16 @@ Wait a few seconds for the first fresh microphone reading. Closing the browser l
 | `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. |
 | `--clips` | Keep up to 48 repeated bird matches and 12 dog samples in memory. Allow playback in the browser. A quiz appears when there are three illustrated species and at least one playable bird. |
 | `--bats` | Try a native 96 kHz mono S16_LE input for possible ultrasonic sweeps. If unavailable, the station tries normal 48 kHz listening. A high sample rate alone cannot establish microphone sensitivity. |
+| `--weather` | Show the temperature and sky conditions. Tap the temperature for wind, humidity and the time of the reading. |
 | `--photos DIR` | Use your own local `sunset.jpg`. Optional matching `dawn.png`, `noon.png`, `dusk.png` and `night.png` blend as the sun moves. Keep each image under 20 MB outside the repo. Without images a landscape follows the sun. |
+
+### Local weather
+
+Add `--weather` to the `--listen` command to enable estimates from [Open-Meteo](https://open-meteo.com/). The free service is for [non-commercial use](https://open-meteo.com/en/terms). Data are available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The display rounds values and converts units. Tap the temperature to switch between °F and °C.
+
+With weather on, the station sends coordinates rounded to one decimal place. The provider also sees the station’s public IP address. No audio, station names or bird data go to the weather service. The demo makes no weather requests.
+
+The station checks for new conditions about every 15 minutes. It shows the reading time after 30 minutes and hides readings after two hours. Listening works without a weather connection.
 
 ### What counts
 
@@ -81,7 +90,7 @@ A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up t
 
 ## Updates and removal
 
-This preview runs from a checkout. Review changes and use `git pull --ff-only` while stopped. Reinstall dependencies if they changed. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
+For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
 
 To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
 

@@ -64,6 +64,11 @@ class Display(ThreadingHTTPServer):
                 ):
                     self.photos["/" + name] = path
         self.config = dict(config, photos=[p.stem for p in self.photos.values()])
+        self.weather = None
+        if self.config.get("weather") and not self.config["demo"]:
+            from .weather import Weather
+
+            self.weather = Weather(config["latitude"], config["longitude"])
         self.station = station
         self.key = secrets.token_urlsafe(32)
         super().__init__(("127.0.0.1", 0), Handler)
@@ -124,6 +129,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, path.read_bytes(), TYPES[path.suffix])
         if self.path == "/config":
             payload = self.server.config
+        elif self.path == "/weather" and self.server.weather is not None:
+            payload = self.server.weather.get()
+            if payload is None:
+                return self.respond(503)
         elif self.path in ("/matches", "/bat-watch", "/wildlife"):
             payload = self.server.station.snapshot(self.path, int(time.time()))
             if payload is None:

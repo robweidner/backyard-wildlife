@@ -498,6 +498,8 @@ async function poll() {
       config = settings;
       $("place").textContent = config.name;
       startYard(config);
+      if (config.weather || config.demo)
+        window.startWeather?.(headers, { demo: config.demo });
       if (config.demo || config.clips === false) {
         $("liveOption").hidden = $("chimeOption").hidden = true;
         $("warning").textContent = config.demo

@@ -73,6 +73,8 @@ def check(names):
         "screen.js",
         "sound.js",
         "yard.js",
+        "weather.js",
+        "weather.css",
         "chorus.js",
         "screen.css",
         "yard.css",
@@ -87,9 +89,9 @@ def check(names):
     for photo in photos:
         if files["/guide/" + photo].read_bytes()[:2] != b"\xff\xd8":
             raise ValueError("Invalid guide photo")
-    from . import audio, listener, models, overlap
+    from . import audio, listener, models, overlap, weather
 
-    assert audio.WINDOW == 288000 and listener and models and overlap
+    assert audio.WINDOW == 288000 and listener and models and overlap and weather
     demo = Demo(names)
     if len(demo.snapshot("/matches", 1000)["events"]) != 4:
         raise ValueError("Demo unavailable")
@@ -119,6 +121,11 @@ def main():
         "--check",
         action="store_true",
         help="Offline installation check, no device access",
+    )
+    parser.add_argument(
+        "--weather",
+        action="store_true",
+        help="Get local conditions from Open-Meteo with coordinates rounded to 0.1 degrees (non-commercial use)",
     )
     parser.add_argument("--name", default="My backyard")
     parser.add_argument("--latitude", type=float)
@@ -169,6 +176,7 @@ def main():
         "latitude": args.latitude,
         "longitude": args.longitude,
         "demo": args.demo,
+        "weather": args.weather and not args.demo,
         "clips": bool(args.clips and not args.demo),
     }
     with session():
