@@ -496,6 +496,8 @@ async function poll() {
       )
         throw Error("Invalid station config");
       config = settings;
+      if (!config.demo && config.clips === true) sound.setupMemory();
+      $("sound").disabled = false;
       $("place").textContent = config.name;
       startYard(config);
       if (config.weather || config.demo)

@@ -7,6 +7,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .sound_settings import handle_sound
+
 WEB = Path(__file__).resolve().parent.parent / "web"
 TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -110,6 +112,14 @@ class Handler(BaseHTTPRequestHandler):
             and secrets.compare_digest(auth[0], "Bearer " + self.server.key)
         )
 
+    def sound_settings(self):
+        config = self.server.config
+        if config.get("demo") is not False or config.get("clips") is not True:
+            return self.respond(404)
+        return handle_sound(
+            self, Path.home() / ".local/state/backyard-wildlife/sound.json"
+        )
+
     def do_GET(self):
         if not self.valid_host():
             return self.respond(403)
@@ -118,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, file.read_bytes(), TYPES[file.suffix])
         if not self.authorized():
             return self.respond(403)
+        if self.path == "/sound-settings":
+            return self.sound_settings()
         if self.path in self.server.photos:
             path = self.server.photos[self.path]
             if (
@@ -148,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return self.respond(403)
+        if self.path == "/sound-settings":
+            return self.sound_settings()
         if (
             self.headers.get_all("Content-Length") != ["0"]
             or "Transfer-Encoding" in self.headers

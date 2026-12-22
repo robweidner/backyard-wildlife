@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const { chromium, expect } = createRequire(import.meta.url)("@playwright/test");
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL,
-  args: ["--mute-audio"],
+  args: ["--mute-audio", "--autoplay-policy=no-user-gesture-required"],
 });
 try {
   const page = await browser.newPage({
@@ -21,9 +21,15 @@ try {
   const errors = [];
   const replays = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  const origin = "http://127.0.0.1:49999";
-  const key = randomBytes(32).toString("base64url");
-  const url = origin + "/#" + key;
+  let origin,
+    key,
+    port = 49999;
+  async function openStation() {
+    await page.goto("about:blank");
+    origin = "http://127.0.0.1:" + port++;
+    key = randomBytes(32).toString("base64url");
+    await page.goto(origin + "/#" + key);
+  }
   const token = randomBytes(16).toString("hex");
   const time = Date.UTC(2026, 5, 1, 12);
   await page.clock.install({ time: new Date(time - 60000) });
@@ -33,9 +39,12 @@ try {
   const jay = [current - 3, "Cyanocitta cristata", "Blue Jay"];
   const finch = [current - 60, "Haemorhous mexicanus", "House Finch"];
   let demo = false,
+    clips = true,
     weatherDown = false,
     weatherCalls = 0;
-  let offline = false;
+  const saves = [];
+  let offline = false,
+    failSave = false;
   let update, possible;
   let tests = 0;
   await page.route("**/*", async (route) => {
@@ -63,6 +72,7 @@ try {
           json: {
             name: "Garden",
             demo,
+            clips,
             weather: true,
             latitude: 0,
             longitude: 0,
@@ -93,11 +103,11 @@ try {
             ? { status: 503 }
             : {
                 json: {
-                  at: current,
+                  at: Math.max(current, wren[0]),
                   update,
                   possible,
                   events: [finch, jay, wren],
-                  clips: demo ? [] : [[wren[0], wren[1], token]],
+                  clips: demo || !clips ? [] : [[wren[0], wren[1], token]],
                   background: [jay.slice(0, 2)],
                 },
               },
@@ -118,6 +128,17 @@ try {
             events: [[current - 120, 7, 32]],
           },
         });
+      case "/sound-settings":
+        if (demo || !clips) errors.push("Accessed disabled sound settings");
+        if (request.method() === "GET")
+          return route.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify(saves.at(-1) ?? null),
+          });
+        assert.equal(request.method(), "POST");
+        if (failSave) return route.fulfill({ status: 503 });
+        saves.push(JSON.parse(request.headers()["x-birds-sound"]));
+        return route.fulfill({ status: 204 });
       case "/speaker-test":
         assert.equal(request.method(), "POST");
         tests++;
@@ -137,7 +158,7 @@ try {
     }
   });
   const find = (selector) => page.locator(selector);
-  await page.goto(url);
+  await openStation();
   await expect(find("#phase")).toHaveText("Day");
   await expect(find("#time")).toHaveText("12:00");
   await expect(find("#degrees")).toHaveText("20°C");
@@ -168,6 +189,7 @@ try {
   assert.equal(tests, 1);
   assert.deepEqual(replays, []);
   await expect(find("#auto")).toHaveAttribute("aria-pressed", "false");
+  await expect(find("#remember")).toHaveAttribute("aria-pressed", "false");
   await find("#done").click();
   await page.clock.fastForward(12000);
   await expect(find("#bird")).toHaveText(jay[2]);
@@ -224,22 +246,88 @@ try {
   await expect(find("#weather")).toBeHidden();
   await page.goto("about:blank");
   await page.clock.setSystemTime(time);
-  await page.goto(url);
+  await openStation();
   await expect(find("#bird")).toHaveText(wren[2]);
   await expect(find("#weather")).toBeHidden();
+  // A visit's replay permission and a speaker test must never opt in.
+  assert.deepEqual(saves, []);
+  await find("#sound").click();
+  await find("#remember").click();
+  await find("#chime").click();
+  await find("#music").click();
+  await find("#auto").click();
+  await expect(find("#allow")).toHaveText("Allow and remember");
+  await expect
+    .poll(() => saves.at(-1))
+    .toEqual({ music: true, auto: false, cue: false });
+  await find("#allow").click();
+  await expect
+    .poll(() => saves.at(-1))
+    .toEqual({ music: true, auto: true, cue: false });
+  await openStation();
+  await expect(find("#sound")).toHaveText("Calls + piano");
+  await expect(find("#remember")).toHaveAttribute("aria-pressed", "true");
+  await expect(find("#chime")).toHaveAttribute("aria-pressed", "false");
+  assert.equal(replays.length, 2);
+  wren[0] = current + 3;
+  await page.clock.fastForward(3000);
+  await expect
+    .poll(() => replays[2])
+    .toEqual(["/replay", "POST", token + "/auto/0"]);
+  await expect(find("#replay")).toHaveText("Replay");
+  await find("#replay").click();
+  await expect(find("#allow")).toHaveText("Allow calls this visit");
+  await find("#quiet").click();
+  await expect
+    .poll(() => saves.at(-1))
+    .toEqual({ music: false, auto: false, cue: false });
+  await openStation();
+  await expect(find("#remember")).toHaveAttribute("aria-pressed", "true");
+  await expect(find("#sound")).toHaveText("Sound");
+  await find("#sound").click();
+  await find("#remember").click();
+  await expect.poll(() => saves.at(-1)).toBeNull();
+  await openStation();
+  await expect(find("#remember")).toHaveAttribute("aria-pressed", "false");
+  await expect(find("#chime")).toHaveAttribute("aria-pressed", "true");
+  assert.equal(replays.length, 3);
+  // Muting while the listener starts must cancel an older opt-in. If the
+  // disk is unavailable, reconnecting must not bring that opt-in back.
+  saves.push({ music: false, auto: true, cue: true });
+  offline = true;
+  await openStation();
+  await expect(find("#badge")).toHaveText("Offline");
+  await find("#sound").click();
+  failSave = true;
+  await find("#quiet").click();
+  await expect(find("#sound")).toHaveText("Save failed");
+  offline = false;
+  await find("#retry").click();
+  await expect(find("#bird")).toHaveText(wren[2]);
+  await expect(find("#auto")).toHaveAttribute("aria-pressed", "false");
+  failSave = false;
+  await find("#sound").click();
+  await find("#quiet").click();
+  await expect.poll(() => saves.at(-1)).toBeNull();
+  await expect(find("#sound")).toHaveText("Sound");
   offline = true;
   await find("#retry").click();
   await expect(find("#badge")).toHaveText("Offline");
   await expect(find("#chorus")).toBeHidden();
   await expect(find("#replay")).toBeHidden();
+  offline = false;
+  clips = false;
+  await openStation();
+  await expect(find("#bird")).toHaveText(wren[2]);
+  await expect(find("#remember")).toHaveCount(0);
   const callsBeforeDemo = weatherCalls;
   demo = true;
+  clips = true;
   update = "0.1.1";
-  offline = false;
-  await page.goto("about:blank");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url);
+  await openStation();
   await expect(find("#badge")).toContainText("Demo");
+  await expect(find("#remember")).toHaveCount(0);
   await expect(find("#footer")).toContainText("Mic off");
   await expect(find("#weatherSource")).toHaveText("Sample");
   assert.equal(weatherCalls, callsBeforeDemo);
@@ -251,7 +339,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Browser checks passed for backgrounds, rotation, overlapping calls, replay permissions and demo mode.",
+    "Browser checks passed for backgrounds, rotation, overlapping calls, saved sound, playback permissions and demo mode.",
   );
 } finally {
   await browser.close();
