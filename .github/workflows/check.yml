@@ -24,5 +24,11 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save --package-lock=false @playwright/test@1.66.1
-      - run: npx playwright install --with-deps chromium
-      - run: node tests/browser.mjs
+      - name: Check the touchscreen in Chrome
+        run: |
+          if command -v google-chrome >/dev/null; then
+            BROWSER_CHANNEL=chrome node tests/browser.mjs
+          else
+            npx playwright install --with-deps chromium
+            node tests/browser.mjs
+          fi
