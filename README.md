@@ -27,7 +27,13 @@ On a live station, **Listening** pulses when a new three-second microphone readi
 
 On Raspberry Pi OS with ALSA, run `python3 tools/display.py` in a second terminal. Paste the private station URL into that Chromium window. The launcher selects HDMI when one Pi output reports audio support. Otherwise it keeps the browser default. Other apps keep their own output settings.
 
-Open **Sound** and tap **Test speaker**. Listen for two short notes. The test uses no recordings. If you hear nothing, check the display's speakers and volume. To hear recorded calls, first enable `--clips` when you start the listener. Turn on **New calls** and approve playback for this visit. This plays new recordings as they arrive. Possible calls and matches without recordings stay quiet. After a reload, enable playback again.
+Open **Sound** and tap **Test speaker**. Listen for two short notes. The test uses no recordings. If you hear nothing, check the display's speakers and volume.
+
+To play new recordings, start the listener with `--clips`. Open **Sound** and turn on **New calls**. Playback permission lasts for one visit by default. Possible calls, matches without recordings and earlier clips stay quiet. Recordings can include nearby voices.
+
+On a dedicated display, turn on **Remember on this Pi** to keep the piano, new calls and chime switches through restarts and software updates. If you select this first, choose **Allow and remember** when enabling **New calls**. **Mute all** saves silence when remembering is on. Turning off **Remember on this Pi** removes the saved choices and leaves this visit unchanged. The station stores only three switches in `~/.local/state/backyard-wildlife/sound.json`. Demo sessions and sessions without `--clips` leave that file alone.
+
+If the browser needs a gesture, tap **Tap for sound**. For hands-free playback, close the station browser and start it from the source checkout with `python3 tools/display.py --autoplay`. This lets any page in that dedicated Chromium session start audio without a tap. Use it only for the station. The listener still needs `--clips` and your playback permission.
 
 ## Listen on a Pi
 

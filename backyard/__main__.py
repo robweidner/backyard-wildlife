@@ -72,6 +72,7 @@ def check(names):
         "guide.js",
         "screen.js",
         "sound.js",
+        "preferences.js",
         "yard.js",
         "weather.js",
         "weather.css",

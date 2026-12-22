@@ -80,9 +80,16 @@ class UpdateTests(unittest.TestCase):
 
     def test_real_signature_launcher_upgrade_rollback_and_replay(self):
         (self.source / "web/local.wav").touch()
+        settings = ota.LOCK.with_name("sound.json")
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        saved = b'{"music":false,"auto":true,"cue":true}'
+        settings.write_bytes(saved)
         self.build()
         with zipfile.ZipFile(self.archive) as bundle:
             self.assertNotIn("web/local.wav", bundle.namelist())
+            self.assertFalse(
+                any(name.endswith("sound.json") for name in bundle.namelist())
+            )
         setup.validate(self.archive, self.public, "0.1.1")
         with self.assertRaises(FileExistsError):
             setup.install(self.source, self.public)
@@ -91,12 +98,14 @@ class UpdateTests(unittest.TestCase):
         pause.write_bytes(b"paused")
         ota.main(["--update"])
         self.assertEqual(subprocess.check_output([self.launch, "--demo"]), b"0.1.1\n")
+        self.assertEqual(settings.read_bytes(), saved)
         subprocess.run([self.launch, "--rollback"], check=True)
         ota.main(["--update"])
         self.assertEqual(subprocess.check_output([self.launch, "--demo"]), b"0.1.0\n")
         self.assertEqual(ota.read_state()["highest"], "0.1.1")
         self.assertEqual((ota.ROOT / "allowed_signers").read_bytes(), key)
         self.assertEqual(pause.read_bytes(), b"paused")
+        self.assertEqual(settings.read_bytes(), saved)
 
     def test_checkout_cli_bundle_and_isolated_install(self):
         root = self.home / "fresh install"

@@ -12,7 +12,9 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     active,
     allowed = false,
     auto = false,
-    cue = true;
+    cue = true,
+    memory,
+    pendingAuto = false;
   let byEvent = new Map(),
     previous,
     target,
@@ -27,8 +29,9 @@ function createSound({ headers, canAuto, announce, selectClip }) {
       bus = ctx.createGain();
       bus.gain.value = 0;
       bus.connect(ctx.destination);
+      ctx.onstatechange = render;
     }
-    if (ctx.state !== "running") ctx.resume().catch(() => mute());
+    if (ctx.state !== "running") ctx.resume().catch(render);
     return ctx;
   }
   // A synthetic test must never request a recording or grant auto-play consent.
@@ -128,7 +131,7 @@ function createSound({ headers, canAuto, announce, selectClip }) {
       );
   }
   function chord() {
-    if (document.hidden || !timer) return;
+    if (document.hidden || !timer || ctx?.state !== "running") return;
     const notes = [
       [196, 293.66, 369.99, 440],
       [164.81, 246.94, 293.66, 392],
@@ -152,18 +155,28 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     el(id).textContent = on ? "On" : "Off";
     el(id).setAttribute("aria-pressed", String(on));
   }
+  function blocked() {
+    return (auto || timer) && ctx?.state !== "running";
+  }
   function render() {
-    el("sound").textContent = test
-      ? auto
-        ? timer
-          ? "Calls + piano"
-          : "Calls on"
-        : timer
-          ? "Piano on"
-          : "Sound"
-      : timer || auto
-        ? "Sound on"
-        : "Sound";
+    el("allow").textContent =
+      pendingAuto && memory?.enabled
+        ? "Allow and remember"
+        : "Allow calls this visit";
+    el("sound").textContent = blocked()
+      ? "Tap for sound"
+      : test
+        ? auto
+          ? timer
+            ? "Calls + piano"
+            : "Calls on"
+          : timer
+            ? "Piano on"
+            : "Sound"
+        : timer || auto
+          ? "Sound on"
+          : "Sound";
+    if (memory?.failed) el("sound").textContent = "Save failed";
     toggle("music", !!timer);
     toggle("auto", auto);
     toggle("chime", cue);
@@ -186,7 +199,8 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     announce("");
     op?.quiz?.("stopped");
   }
-  function mute() {
+  function mute(suspend = true) {
+    if (suspend) memory?.suspend();
     cancelTest();
     clearInterval(timer);
     timer = null;
@@ -196,12 +210,20 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     el("allow").hidden = true;
     mix.close();
     stop();
-    if (ctx) ctx.close().catch(() => {});
+    if (ctx) {
+      ctx.onstatechange = null;
+      ctx.close().catch(() => {});
+    }
     ctx = bus = null;
   }
   async function play(row, kind, quiz) {
     const id = ref(row);
-    if (active || document.hidden || !allowed || !id) {
+    if (
+      active ||
+      document.hidden ||
+      !(kind === "auto" ? auto : allowed) ||
+      !id
+    ) {
       quiz?.("unavailable");
       return;
     }
@@ -270,8 +292,10 @@ function createSound({ headers, canAuto, announce, selectClip }) {
       clearTimeout(limit);
     }
   }
-  function ask(action) {
-    if (allowed) return action();
+  function ask(action, automatic = false) {
+    if (allowed && !(automatic && memory?.enabled)) return action();
+    pendingAuto = automatic;
+    render();
     pending = action;
     warning.textContent = privacy;
     el("allow").hidden = false;
@@ -280,7 +304,7 @@ function createSound({ headers, canAuto, announce, selectClip }) {
   }
   el("allow").onclick = () => {
     if (!pending) return;
-    allowed = true;
+    if (!(pendingAuto && memory?.enabled)) allowed = true;
     const action = pending;
     pending = null;
     mix.close();
@@ -293,41 +317,58 @@ function createSound({ headers, canAuto, announce, selectClip }) {
   };
   el("done").onclick = () => mix.close();
   el("sound").onclick = () => {
+    if (blocked()) audio();
     mix.showModal();
   };
-  el("music").onclick = () => {
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    } else {
+  function music(on) {
+    if (on && !timer) {
       audio();
       timer = setInterval(chord, 6700);
       chord();
+    } else if (!on) {
+      clearInterval(timer);
+      timer = null;
     }
     volume();
+  }
+  function restore({ auto: calls, music: piano, cue: chime }) {
+    cue = chime;
+    enabledAt = Date.now();
+    auto = calls;
+    if (auto) audio();
+    music(piano);
     render();
+  }
+  function changed() {
+    memory?.save();
+    render();
+  }
+  el("music").onclick = () => {
+    music(!timer);
+    changed();
   };
   el("auto").onclick = () => {
     if (auto) {
       auto = false;
       if (active?.kind === "auto") stop();
-      render();
+      changed();
     } else
       ask(() => {
         audio();
         enabledAt = Date.now();
         auto = true;
-        render();
-      });
+        changed();
+      }, true);
   };
   el("chime").onclick = () => {
     cue = !cue;
-    render();
+    changed();
   };
   el("quiet").onclick = () => {
     const before = { byEvent, previous, target };
-    mute();
+    mute(false);
     ({ byEvent, previous, target } = before);
+    memory?.save(true);
     render();
   };
   replay.onclick = () => {
@@ -358,9 +399,11 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     const last = target;
     const prev = previous;
     previous = data.at;
+    memory?.restore();
     render();
     if (
       auto &&
+      ctx?.state === "running" &&
       prev &&
       last &&
       !chosen &&
@@ -371,8 +414,19 @@ function createSound({ headers, canAuto, announce, selectClip }) {
     )
       play(last, "auto");
   }
+  function setupMemory() {
+    if (window.createSoundMemory) {
+      memory ??= createSoundMemory(
+        headers,
+        () => ({ music: !!timer, auto, cue }),
+        restore,
+        render,
+      );
+    }
+  }
   return {
     update,
+    setupMemory,
     ask,
     available,
     stop,
