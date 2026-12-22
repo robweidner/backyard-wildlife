@@ -26,7 +26,7 @@ Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB
 On Raspberry Pi OS with Python 3.11 or 3.13, install the tools and keep the virtual environment outside the checkout.
 
 ```sh
-sudo apt install python3-venv alsa-utils ffmpeg
+sudo apt install python3-venv alsa-utils
 python3 -m venv "$HOME/.local/share/backyard-wildlife/venv"
 . "$HOME/.local/share/backyard-wildlife/venv/bin/activate"
 python -m pip install -r requirements.txt
@@ -77,7 +77,7 @@ To uninstall, stop the process. If you opted into the timer, [disable it](docs/u
 
 ## Development
 
-Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone. OpenSSH and FFmpeg are needed for the full suite.
+Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone. The update tests require OpenSSH. WAV replay works without any external encoder. FFmpeg is only needed for the optional mixed-call comparison.
 
 ```sh
 python -m unittest discover -s tests

@@ -126,12 +126,12 @@ function createSound({ headers, canAuto, announce, selectClip }) {
       });
       if (
         !res.ok ||
-        res.headers.get("content-type") !== "audio/mpeg" ||
-        Number(res.headers.get("content-length")) > 256000
+        res.headers.get("content-type") !== "audio/wav" ||
+        Number(res.headers.get("content-length")) > 384000
       )
         throw Error();
       const bytes = await res.arrayBuffer();
-      if (!bytes.byteLength || bytes.byteLength > 256000) throw Error();
+      if (!bytes.byteLength || bytes.byteLength > 384000) throw Error();
       const clip = await context.decodeAudioData(bytes);
       if (active !== op) return;
       if (

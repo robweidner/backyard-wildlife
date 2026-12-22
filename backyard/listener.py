@@ -5,7 +5,6 @@ import json
 import os
 import queue
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
@@ -118,40 +117,13 @@ def frames(device, wide, pause):
             thread.join(timeout=2)
 
 
-def encode(pcm, dog, cue):
-    if dog:
-        out = io.BytesIO()
-        with wave.open(out, "wb") as f:
-            f.setparams((1, 2, audio.RATE, 0, "NONE", ""))
-            f.writeframes(audio.compose(pcm, False).tobytes())
-        return out.getvalue()
-    return subprocess.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-f",
-            "s16le",
-            "-ar",
-            "48000",
-            "-ac",
-            "1",
-            "-i",
-            "pipe:0",
-            "-codec:a",
-            "libmp3lame",
-            "-b:a",
-            "96k",
-            "-f",
-            "mp3",
-            "pipe:1",
-        ],
-        input=audio.compose(pcm, cue).tobytes(),
-        stdout=subprocess.PIPE,
-        timeout=4,
-        check=True,
-    ).stdout
+def encode(pcm, cue):
+    """Send short WAV clips over loopback without requiring an external codec."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as stream:
+        stream.setparams((1, 2, audio.RATE, 0, "NONE", ""))
+        stream.writeframes(audio.compose(pcm, cue).tobytes())
+    return out.getvalue()
 
 
 class Listener:
@@ -254,7 +226,7 @@ class Listener:
             self.next_play = time.monotonic() + 1.5
             self.guard = time.monotonic() + audio.GUARD
             self.matches = overlap.Matches()
-        return encode(pcm, dog, cue)
+        return encode(pcm, cue)
 
     def observe(self, stamp, seconds, pcm, primary, birds, animal, bat):
         visible, record = self.matches.observe(seconds, primary, birds)
@@ -286,8 +258,6 @@ class Listener:
     def run(self):
         from . import bat_signal
 
-        if self.args.clips and not shutil.which("ffmpeg"):
-            raise ValueError("Install ffmpeg or omit --clips")
         model = models.Model(self.args.latitude, self.args.longitude)
         overlap.scan(model, bytes(audio.WINDOW), week(time.time()), False)
         self.wide = self.args.bats

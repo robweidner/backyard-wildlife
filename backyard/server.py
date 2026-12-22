@@ -3,7 +3,6 @@
 import json
 import re
 import secrets
-import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -153,6 +152,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(400)
         try:
             clip = self.server.station.replay(dog, args[0])
-        except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        except (ValueError, KeyError, OSError):
             return self.respond(410)
-        return self.respond(200, clip, "audio/wav" if dog else "audio/mpeg")
+        return self.respond(200, clip, "audio/wav")

@@ -18,7 +18,7 @@ jobs:
           python-version: "3.11"
       - run: python -m backyard --check
       - run: python -m pip install -r requirements.txt
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg openssh-client
+      - run: command -v ssh-keygen
       - run: python -m unittest discover -s tests
       - uses: actions/setup-node@v4
         with:

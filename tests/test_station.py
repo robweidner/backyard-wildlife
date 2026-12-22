@@ -1,10 +1,11 @@
 import http.client
+import io
 import json
-import shutil
 import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -81,11 +82,14 @@ class StationTests(unittest.TestCase):
         s.prune(self.now + 86400)
         self.assertFalse(s.dogs or s.animals or s.bats)
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
     def test_replay_encoder(self):
-        encoded = listener.encode(PCM, False, True)
-        self.assertTrue(encoded.startswith(b"ID3"))
-        self.assertLess(len(encoded), 256000)
+        for cue, frames in ((True, 177600), (False, 144000)):
+            encoded = listener.encode(PCM, cue)
+            self.assertLess(len(encoded), 384000)
+            with wave.open(io.BytesIO(encoded), "rb") as stream:
+                self.assertEqual(stream.getnframes(), frames)
+                self.assertEqual(stream.getframerate(), 48000)
+                self.assertEqual(stream.getnchannels(), 1)
 
     def test_live_path_without_opening_hardware(self):
         self.args.clips = False
