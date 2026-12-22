@@ -464,9 +464,11 @@
   white-space: nowrap;
   background: #d7ebd7;
 }
+#status.live[data-cue="playback"],
 #status.live[data-cue="waiting"] {
   background: #edebdc;
 }
+#status.live[data-cue="playback"]::before,
 #status.live[data-cue="waiting"]::before {
   background: #6f7368;
 }

@@ -169,6 +169,34 @@ class StationTests(unittest.TestCase):
                 self.assertEqual(stream.getframerate(), 48000)
                 self.assertEqual(stream.getnchannels(), 1)
 
+    def test_polls_during_inference_cannot_skip_a_new_clip(self):
+        s = self.station
+        s.fresh = self.now - 6
+        readings = []
+
+        def samples(*_):
+            yield 100, self.now - 3, PCM
+            yield 103, self.now, PCM
+
+        def analyze(*_):
+            if _[1] == PCM:
+                readings.append(s.snapshot("/matches", self.now)["at"])
+            return False, (A, 0.97), {A: 0.97}, None
+
+        with (
+            patch.object(models, "Model", return_value=SimpleNamespace(np=np)),
+            patch.object(listener, "frames", samples),
+            patch.object(listener.overlap, "analyze", side_effect=analyze),
+            patch.object(listener, "temperature", return_value=60),
+        ):
+            s.run()
+        self.assertEqual(readings, [self.now - 6, self.now - 3])
+        packet = s.snapshot("/matches", self.now)
+        self.assertEqual(packet["at"], self.now)
+        self.assertEqual(packet["clips"][0][:2], [self.now, A])
+        s.speaker_test()
+        self.assertTrue(s.snapshot("/matches", self.now)["playback"])
+
     def test_live_path_without_opening_hardware(self):
         self.args.clips = False
         model = SimpleNamespace(np=np)

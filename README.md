@@ -21,13 +21,13 @@ The demo simulates a calling group and uses example coordinates. It contains no 
 
 ## Read the listening indicator
 
-On a live station, **Listening** pulses when a new three-second microphone reading arrives. **Possible bird** appears in amber for up to ten seconds. The listener saw evidence of a call but has no firm identification. These hints never add a species, a log entry or a recording. **Bird matched** highlights the species in green. The five-minute count includes only matched species. **No IDs** means no species met the match rule in that period. **Checking mic** means the readings have stopped arriving on time.
+On a live station, **Listening** pulses when a new three-second microphone reading arrives. **Possible bird** appears in amber for up to ten seconds. The listener saw evidence of a call but has no firm identification. These hints never add a species, a log entry or a recording. **Bird matched** highlights the species in green. The five-minute count includes only matched species. **No IDs** means no species met the match rule in that period. **Ignoring playback** means the listener is briefly skipping its own sound. **Checking mic** means the readings have stopped arriving on time.
 
 ## Hear the touchscreen
 
-On Raspberry Pi OS with ALSA, run \`python3 tools/display.py\` in a second terminal. Paste the private station URL into that Chromium window. The launcher selects HDMI when one Pi output reports audio support. Otherwise it keeps the browser default. Other apps keep their own output settings.
+On Raspberry Pi OS with ALSA, run `python3 tools/display.py` in a second terminal. Paste the private station URL into that Chromium window. The launcher selects HDMI when one Pi output reports audio support. Otherwise it keeps the browser default. Other apps keep their own output settings.
 
-Open **Sound** and tap **Test speaker**. Listen for two short notes. The test uses no recordings. If you hear nothing, check the display's speakers and volume. To hear recorded calls, first enable \`--clips\` when you start the listener. Turn on **New calls** and approve playback for this visit. This plays new recordings as they arrive. Possible calls and matches without recordings stay quiet. After a reload, enable playback again.
+Open **Sound** and tap **Test speaker**. Listen for two short notes. The test uses no recordings. If you hear nothing, check the display's speakers and volume. To hear recorded calls, first enable `--clips` when you start the listener. Turn on **New calls** and approve playback for this visit. This plays new recordings as they arrive. Possible calls and matches without recordings stay quiet. After a reload, enable playback again.
 
 ## Listen on a Pi
 

@@ -316,15 +316,14 @@ window.createChorus = function ({ sound, draw, isBackground }) {
     const possible =
       fresh(data.possible) && (!matched || data.possible > latest[0]);
     const checked = fresh(data.at);
-    const cue = !checked
-      ? "waiting"
-      : possible
-        ? "possible"
-        : matched
-          ? "matched"
-          : "listening";
+    let cue = "listening";
+    if (!checked) cue = "waiting";
+    else if (data.playback === true) cue = "playback";
+    else if (possible) cue = "possible";
+    else if (matched) cue = "matched";
     const label = {
       waiting: "Checking mic…",
+      playback: "Ignoring playback",
       possible: "Possible bird",
       matched: "Bird matched",
       listening: "Listening",
@@ -333,6 +332,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
     if (badge.textContent !== label) badge.textContent = label;
     if (
       checked &&
+      cue !== "playback" &&
       lastReading !== data.at &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches
     )
@@ -349,6 +349,7 @@ window.createChorus = function ({ sound, draw, isBackground }) {
         {
           possible: "Possible bird call · Waiting for a clearer match",
           waiting: "Waiting for the microphone",
+          playback: "Listening resumes after the speaker goes quiet",
           listening: "Listening for a clear match",
         }[cue] || "";
     if (checked) {

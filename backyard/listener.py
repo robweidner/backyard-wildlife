@@ -189,7 +189,9 @@ class Listener:
                         if (t, n) in active
                     ],
                 }
-                if self.possible and now - 10 < self.possible <= now:
+                if time.monotonic() < self.guard:
+                    packet["playback"] = True
+                elif self.possible and now - 10 < self.possible <= now:
                     packet["possible"] = self.possible
                 return packet
             bats = path == "/bat-watch"
@@ -285,8 +287,8 @@ class Listener:
                 with closing(frames(self.args.device, self.wide, self.pause)) as source:
                     for i, (end, utc, raw) in enumerate(source):
                         with self.lock:
-                            self.fresh = int(utc)
                             if end - 3 <= self.guard:
+                                self.fresh = int(utc)
                                 self.possible = 0
                                 continue
                         values = model.np.frombuffer(raw, dtype="<i2")
@@ -295,6 +297,7 @@ class Listener:
                             or values.max() == 32767
                         ):
                             with self.lock:
+                                self.fresh = int(utc)
                                 self.possible = 0
                             continue
                         pcm = bat_signal.bird_pcm(raw) if self.wide else raw
@@ -305,10 +308,14 @@ class Listener:
                         )
                         if speech:
                             with self.lock:
+                                self.fresh = int(utc)
                                 self.possible = 0
                             continue
                         bat = bat_signal.detect(raw) if self.wide else None
                         with self.lock:
+                            # Advance the browser cursor atomically with the clip.
+                            # A poll during inference must still see the prior reading.
+                            self.fresh = int(utc)
                             if end - 3 > self.guard and not self.pause.exists():
                                 # Every contiguous frame spans exactly three seconds.
                                 self.observe(
