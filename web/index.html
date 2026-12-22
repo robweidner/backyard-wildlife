@@ -1,0 +1,157 @@
+<!doctype html>
+<html data-yard lang="en" data-mode="live">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Backyard Wildlife</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="screen.css" />
+    <link rel="stylesheet" href="yard.css" />
+    <link rel="stylesheet" href="chorus.css" />
+    <script defer src="guide.js"></script>
+    <script defer src="sound.js"></script>
+    <script defer src="chorus.js"></script>
+    <script defer src="yard.js"></script>
+    <script defer src="screen.js"></script>
+  </head>
+  <body>
+    <div class="scene" aria-hidden="true"><i class="landscape"></i></div>
+    <header>
+      <span class="brand">Backyard Wildlife</span>
+      <span id="place"></span>
+      <button
+        id="updateNotice"
+        hidden
+        aria-haspopup="dialog"
+        aria-controls="updateInfo"
+      ></button>
+      <span id="time"></span>
+      <span id="status" role="status"
+        ><span id="badge">Checking station</span></span
+      >
+    </header>
+    <main>
+      <section>
+        <div id="when"></div>
+        <h1 id="bird">Listening…</h1>
+        <div id="detailTopic"></div>
+        <p id="detail"><span id="fact"></span></p>
+        <div id="count"></div>
+      </section>
+      <figure id="portrait" hidden>
+        <figcaption id="credit"></figcaption>
+      </figure>
+    </main>
+    <footer id="bar">
+      <nav aria-label="Station controls">
+        <button id="info" hidden>Bird info</button>
+        <button id="log" hidden>Logbook</button>
+        <button id="sound">Sound</button>
+        <button id="retry" hidden>Reconnect</button>
+        <button id="replay" hidden>Replay</button>
+        <button id="showPatio" aria-keyshortcuts="P">Show yard</button>
+        <button id="full" hidden>Full screen</button>
+      </nav>
+      <span id="footer"></span>
+    </footer>
+    <dialog id="updateInfo" aria-labelledby="updateTitle">
+      <div class="line">
+        <h2 id="updateTitle"></h2>
+        <button id="closeUpdate">Close</button>
+      </div>
+      <p>
+        Finish your session when you’re ready. Ending it clears any replay
+        clips.
+      </p>
+      <p>
+        With automatic updates on, the next scheduled check while the station is
+        idle verifies the release before activating it. No reboot needed.
+      </p>
+    </dialog>
+    <dialog id="mix" aria-labelledby="soundTitle">
+      <div class="line">
+        <h2 id="soundTitle">Sound</h2>
+        <button id="done">Done</button>
+      </div>
+      <div class="soundRow">
+        <div>Soft piano<small>Chords that fade under each call</small></div>
+        <button id="music" aria-label="Background music" aria-pressed="false">
+          Off
+        </button>
+      </div>
+      <div class="soundRow" id="liveOption">
+        <div>New calls<small>Replay new recordings as they arrive</small></div>
+        <button id="auto" aria-label="Play new calls" aria-pressed="false">
+          Off
+        </button>
+      </div>
+      <div class="soundRow" id="chimeOption">
+        <div>Chime before calls</div>
+        <button id="chime" aria-label="Chime before calls" aria-pressed="true">
+          On
+        </button>
+      </div>
+      <div class="help">
+        <div id="clipStatus"></div>
+        <span id="warning">
+          Backyard clips may include nearby voices. Anyone near this screen may
+          hear them.
+        </span>
+      </div>
+      <div class="soundActions">
+        <button id="allow" hidden>Allow calls this visit</button
+        ><button id="quiet">Mute all</button>
+      </div>
+    </dialog>
+    <dialog id="panel" aria-labelledby="logTitle">
+      <div id="pane">
+        <div class="over">Logbook · Bird matches · Local time</div>
+        <div class="line">
+          <h2 id="logTitle">Most heard</h2>
+          <button id="logMode">All calls</button>
+          <button id="closeLog">Close</button>
+        </div>
+        <div id="list"></div>
+      </div>
+      <div class="help">
+        ← → &nbsp; Change list &nbsp; · &nbsp; ↑ ↓ &nbsp; Browse &nbsp; · &nbsp;
+        Enter for bird info
+      </div>
+    </dialog>
+    <dialog id="guide" aria-labelledby="species">
+      <div class="line">
+        <div class="over" id="matchTime"></div>
+        <button id="closeGuide">Close</button>
+      </div>
+      <div class="infoBody">
+        <div>
+          <h2 id="species"></h2>
+          <div class="over" id="topic"></div>
+          <p id="note"></p>
+          <p id="evidence"></p>
+        </div>
+        <figure id="guidePhoto">
+          <img id="preview" alt="" />
+          <figcaption id="source"></figcaption>
+        </figure>
+      </div>
+      <div class="infoActions">
+        <button id="playMatch" hidden>Replay match</button>
+        <button id="next">Next fact</button>
+        <button id="prevBird">Previous bird</button>
+        <button id="nextBird">Next bird</button>
+      </div>
+    </dialog>
+    <dialog id="patio" aria-label="Backyard view">
+      <button id="back" aria-label="Return to Backyard Wildlife">
+        <i aria-hidden="true" class="landscape"></i
+        ><span>Tap or press P to return</span>
+      </button>
+    </dialog>
+  </body>
+</html>

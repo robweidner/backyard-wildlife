@@ -1,0 +1,232 @@
+.scene,
+#back {
+  background: #0b191f;
+  overflow: hidden;
+  animation: none;
+  inset: 0;
+}
+#back {
+  position: relative;
+}
+.yardImage,
+.scene::after,
+#back::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.yardImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 42%;
+}
+.yardImage.night {
+  z-index: 1;
+  opacity: calc(1 - var(--sunset));
+}
+.yardImage.dawn {
+  z-index: 2;
+  opacity: calc(var(--dawn) * (1 - var(--sunset)));
+}
+.yardImage.dusk {
+  z-index: 2;
+  opacity: calc(var(--dusk) * (1 - var(--sunset)));
+}
+.yardImage.noon {
+  z-index: 3;
+  opacity: var(--noon);
+}
+.has-sunset:not(.has-night) .yardImage.sunset {
+  opacity: calc(0.38 + var(--sunset) * 0.62);
+}
+.has-sunset .landscape {
+  visibility: hidden;
+}
+.landscape {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      circle at calc(var(--sunX) * 100%) calc(var(--sunY) * 100%),
+      rgb(255 244 189 / var(--sunset)) 0 2.3vw,
+      rgb(255 223 155 / calc(var(--sunset) * 0.6)) 2.45vw,
+      transparent 16vw
+    ),
+    linear-gradient(
+      transparent 10%,
+      rgb(227 143 100 / var(--twilight)) 58%,
+      transparent 82%
+    ),
+    linear-gradient(
+      rgb(58 130 148 / var(--daylight)),
+      rgb(223 222 174 / var(--daylight)) 60%
+    ),
+    linear-gradient(#0c2036 0%, #30495a 40%, #9e9d88 72%);
+}
+.landscape::before,
+.landscape::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, #52837999, #18444fda);
+  clip-path: polygon(
+    0 57%,
+    9% 49%,
+    15% 46%,
+    22% 52%,
+    29% 50%,
+    35% 55%,
+    45% 54%,
+    56% 62%,
+    72% 54%,
+    75% 55%,
+    87% 45%,
+    95% 42%,
+    100% 46%,
+    100% 100%,
+    0 100%
+  );
+}
+.landscape::after {
+  background: linear-gradient(174deg, #0d4c40 33%, #082b2c 80%);
+  clip-path: polygon(
+    0 63%,
+    13% 68%,
+    24% 74%,
+    33% 72%,
+    40% 75%,
+    48% 73%,
+    63% 66%,
+    73% 65%,
+    79% 62%,
+    86% 61%,
+    100% 55%,
+    100% 100%,
+    0 100%
+  );
+}
+.scene::after,
+#back::after {
+  z-index: 4;
+  background:
+    var(--shade, linear-gradient(transparent, transparent)),
+    linear-gradient(
+      180deg,
+      transparent 30%,
+      rgb(255 139 79 / calc(0.25 * var(--twilight))) 64%,
+      transparent
+    ),
+    linear-gradient(
+      162deg,
+      rgb(135 164 232 / calc(0.28 * var(--morningGlow))),
+      rgb(252 180 164 / calc(0.12 * var(--morningGlow))) 56%,
+      transparent
+    ),
+    linear-gradient(
+      180deg,
+      rgb(26 139 225 / calc(0.16 * var(--sky))),
+      transparent 58%
+    );
+}
+.scene {
+  --shade:
+    linear-gradient(
+      180deg,
+      #061410bc,
+      #07161930 22%,
+      #0414192f 65%,
+      #011710e8 100%
+    ),
+    linear-gradient(90deg, #051814c7 0%, #051411a8 48%, #07151408 88%);
+}
+@media (max-aspect-ratio: 5/4) {
+  .scene {
+    --shade: linear-gradient(#001711bb, #061216a3 60%, #011710eb);
+  }
+}
+#back span {
+  position: relative;
+  z-index: 5;
+}
+#phase {
+  color: #fff9ea;
+}
+#phase::before {
+  content: " · ";
+  color: #ffe6b8;
+}
+#bar button {
+  padding-inline: 0.6em;
+}
+#bar nav {
+  row-gap: 0.45vw;
+}
+#bar #footer {
+  flex: 1;
+  min-width: 10vw;
+  font-size: 1.24vw;
+}
+#activityLog {
+  width: 66vw;
+  max-height: 90vh;
+  padding: 3vw;
+}
+#activityLog button {
+  min-height: 4.3vw;
+  font-size: 1.58vw;
+  justify-content: center;
+}
+#kinds {
+  display: flex;
+  gap: 0.8vw;
+  margin-top: 2vw;
+}
+#kinds button {
+  flex: 1;
+  gap: 0.85em;
+}
+#kinds button[aria-pressed="true"] {
+  color: #103831;
+  background: #f7e2af;
+}
+#kinds strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 1.25em;
+}
+#monitor {
+  color: #d5f4bc;
+  margin: 1.4vw 0;
+  font-size: 1.42vw;
+}
+#events {
+  padding: 1vw 0;
+  margin: 0;
+  max-height: 32vh;
+  overflow-y: auto;
+  border-top: 1px solid #ffffff45;
+  touch-action: pan-y;
+}
+#events li {
+  display: flex;
+  align-items: center;
+  gap: 1.35em;
+  padding: 0.45em 0;
+}
+#events li span {
+  color: #ffe2a9;
+  margin-left: auto;
+}
+#events button {
+  min-width: 7em;
+}
+#activityLog .help {
+  margin-top: 0;
+  line-height: 1.5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .yardImage {
+    transition: opacity 0.8s linear;
+  }
+}
