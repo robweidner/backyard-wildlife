@@ -32,7 +32,9 @@ try {
   const wren = [current - 3, "Thryothorus ludovicianus", "Carolina Wren"];
   const jay = [current - 3, "Cyanocitta cristata", "Blue Jay"];
   const finch = [current - 60, "Haemorhous mexicanus", "House Finch"];
-  let demo = false;
+  let demo = false,
+    weatherDown = false,
+    weatherCalls = 0;
   let offline = false;
   let update, possible;
   let tests = 0;
@@ -58,8 +60,33 @@ try {
     switch (pathname) {
       case "/config":
         return route.fulfill({
-          json: { name: "Garden", demo, latitude: 0, longitude: 0, photos: [] },
+          json: {
+            name: "Garden",
+            demo,
+            weather: true,
+            latitude: 0,
+            longitude: 0,
+            photos: [],
+          },
         });
+      case "/weather":
+        weatherCalls++;
+        return route.fulfill(
+          weatherDown
+            ? { status: 503 }
+            : {
+                json: {
+                  at: current,
+                  temperature: 20,
+                  feels: 21,
+                  humidity: 64,
+                  wind: 16,
+                  direction: 225,
+                  code: 3,
+                  day: true,
+                },
+              },
+        );
       case "/matches":
         return route.fulfill(
           offline
@@ -113,6 +140,18 @@ try {
   await page.goto(url);
   await expect(find("#phase")).toHaveText("Day");
   await expect(find("#time")).toHaveText("12:00");
+  await expect(find("#degrees")).toHaveText("20°C");
+  await expect(find("#sky")).toHaveText("Overcast");
+  await find("#weatherNow").click();
+  await expect(find("#wind")).toHaveText("SW 16 km/h");
+  await expect(find("#humidity")).toHaveText("64%");
+  await expect(find("#reported")).toContainText("12:00");
+  await find("#units").click();
+  await expect(find("#wind")).toHaveText("SW 10 mph");
+  await expect(find("#feels")).toHaveText("70°F");
+  await find("#closeWeather").click();
+  await expect(find("#degrees")).toHaveText("68°F");
+  assert.equal(weatherCalls, 1);
   assert.equal(new URL(page.url()).hash, "");
   await expect(find("#chorusCount")).toHaveText("3 species");
   await expect(find("#updateNotice")).toBeHidden();
@@ -177,11 +216,23 @@ try {
   update = undefined;
   await find("#retry").click();
   await expect(find("#updateNotice")).toBeHidden();
+  // An unavailable provider must not take the station down or freeze a stale estimate.
+  weatherDown = true;
+  await page.clock.fastForward(1810000);
+  await expect(find("#sky")).toContainText("As of");
+  await page.clock.fastForward(5400000);
+  await expect(find("#weather")).toBeHidden();
+  await page.goto("about:blank");
+  await page.clock.setSystemTime(time);
+  await page.goto(url);
+  await expect(find("#bird")).toHaveText(wren[2]);
+  await expect(find("#weather")).toBeHidden();
   offline = true;
   await find("#retry").click();
   await expect(find("#badge")).toHaveText("Offline");
   await expect(find("#chorus")).toBeHidden();
   await expect(find("#replay")).toBeHidden();
+  const callsBeforeDemo = weatherCalls;
   demo = true;
   update = "0.1.1";
   offline = false;
@@ -190,6 +241,8 @@ try {
   await page.goto(url);
   await expect(find("#badge")).toContainText("Demo");
   await expect(find("#footer")).toContainText("Mic off");
+  await expect(find("#weatherSource")).toHaveText("Sample");
+  assert.equal(weatherCalls, callsBeforeDemo);
   await expect(find("#updateNotice")).toBeVisible();
   await expect(find("#quiz")).toBeHidden();
   assert.equal(
