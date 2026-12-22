@@ -1,0 +1,184 @@
+import http.client
+import json
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+
+from backyard import listener, models, server
+from backyard.__main__ import Demo, session
+
+A = "Cardinalis cardinalis"
+B = "Cyanocitta cristata"
+NAMES = {A: "Northern Cardinal", B: "Blue Jay"}
+PCM = b"\x00\x03" * 72000 + b"\x00\x08" * 72000
+
+
+class StationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.now = int(time.time())
+        self.args = SimpleNamespace(
+            clips=True,
+            device="unused",
+            latitude=40,
+            longitude=-75,
+            overlap=True,
+            bats=False,
+        )
+        self.station = listener.Listener(self.args, NAMES, self.root)
+        self.station.fresh = self.now
+
+    def test_repeats_and_background_are_separate_from_recordings(self):
+        s = self.station
+        s.observe(self.now - 3, 0, PCM, (A, 0.97), {A: 0.97, B: 0.83}, None, None)
+        self.assertEqual(s.snapshot("/matches", self.now)["clips"], [])
+        s.observe(self.now, 3, PCM, (A, 0.85), {A: 0.85, B: 0.94}, None, None)
+        p = s.snapshot("/matches", self.now)
+        self.assertEqual(p["background"], [[self.now, B]])
+        self.assertEqual([r[:2] for r in p["clips"]], [[self.now, A]])
+        self.assertEqual(len(p["events"]), 3)
+        self.assertNotIn(p["clips"][0][2], s.history.read_text())
+        other = listener.Listener(self.args, NAMES, self.root)
+        other.fresh = self.now
+        self.assertEqual(other.snapshot("/matches", self.now)["events"], p["events"])
+        self.assertFalse(other.birds)
+        s.pause.touch()
+        self.assertIsNone(s.snapshot("/matches", self.now))
+        with self.assertRaises(ValueError):
+            s.replay(False, p["clips"][0][2] + "/manual/0")
+
+    def test_no_audio_without_opt_in_and_no_stale_readings(self):
+        s = self.station
+        self.args.clips = False
+        for i in range(2):
+            s.observe(
+                self.now - 3 + 3 * i, 3 * i, PCM, (A, 0.98), {A: 0.98}, "dog", None
+            )
+        self.assertFalse(s.birds or s.dogs)
+        self.assertEqual(
+            s.snapshot("/wildlife", self.now)["events"],
+            [["dog", self.now - 3, self.now, 2, False]],
+        )
+        self.assertIsNone(s.snapshot("/matches", self.now + 16))
+
+    def test_guard_and_dog_expiry(self):
+        s = self.station
+        s.observe(self.now, 3, PCM, None, {}, "dog", {"pulses": 4, "khz": 32.0})
+        self.assertEqual(s.replay(True, str(self.now))[:4], b"RIFF")
+        self.assertGreater(s.guard, time.monotonic())
+        self.assertEqual(
+            s.snapshot("/bat-watch", self.now)["events"], [[self.now, 4, 32.0]]
+        )
+        s.prune(self.now + 86400)
+        self.assertFalse(s.dogs or s.animals or s.bats)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_replay_encoder(self):
+        encoded = listener.encode(PCM, False, True)
+        self.assertTrue(encoded.startswith(b"ID3"))
+        self.assertLess(len(encoded), 256000)
+
+    def test_live_path_without_opening_hardware(self):
+        self.args.clips = False
+        model = SimpleNamespace(np=np)
+
+        def samples(*_):
+            yield 100, self.now - 3, PCM
+            yield 103, self.now, PCM
+
+        result = (False, (A, 0.9), {A: 0.9, B: 0.89}, None)
+        with (
+            patch.object(models, "Model", return_value=model),
+            patch.object(listener, "frames", samples),
+            patch.object(listener.overlap, "scan", return_value=result) as scan,
+            patch.object(listener, "temperature", side_effect=[80, 72]),
+        ):
+            self.station.run()
+        self.assertEqual(
+            [call.args[-1] for call in scan.call_args_list], [False, False, True]
+        )
+        packet = self.station.snapshot("/matches", self.now)
+        self.assertEqual([r[1] for r in packet["events"]], [A, B])
+
+    def test_session_lock_prevents_double_capture(self):
+        with (
+            patch("backyard.__main__.STATE", self.root),
+            patch.dict("os.environ", {}, clear=True),
+            session(),
+            self.assertRaises(ValueError),
+            session(),
+        ):
+            self.fail("second station acquired the lock")
+
+    def test_wrong_model_digest_is_rejected(self):
+        fake = self.root / "model"
+        fake.write_bytes(b"wrong")
+        with self.assertRaises(ValueError):
+            models.verify("Model_FP16.tflite", fake)
+
+    def test_station_endpoints_and_advisory(self):
+        names = json.loads((server.WEB / "names.json").read_text())
+        (self.root / "sunset.jpg").write_bytes(b"fixture")
+        (self.root / "private.jpg").write_bytes(b"private")
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            server.Display(Demo(names), {"demo": True}, self.root) as app,
+        ):
+            thread = threading.Thread(target=app.serve_forever, daemon=True)
+            thread.start()
+
+            def get(path, headers):
+                conn = http.client.HTTPConnection(app.host, timeout=3)
+                conn.request("GET", path, headers=headers)
+                result = conn.getresponse()
+                body = result.read()
+                conn.close()
+                return result.status, body
+
+            headers = {
+                "Sec-Fetch-Site": "same-origin",
+                "Authorization": "Bearer " + app.key,
+            }
+            try:
+                self.assertEqual(get("/", {})[0], 200)
+                for path in (
+                    "/matches",
+                    "/config",
+                    "/sunset.jpg",
+                    "/wildlife",
+                    "/bat-watch",
+                ):
+                    self.assertEqual(get(path, {})[0], 403)
+                    self.assertEqual(
+                        get(path, {**headers, "Host": "example.com"})[0], 403
+                    )
+                    self.assertEqual(
+                        get(path, {**headers, "Sec-Fetch-Site": "cross-site"})[0], 403
+                    )
+                    self.assertEqual(get(path, headers)[0], 200)
+                self.assertEqual(get("/private.jpg", headers)[0], 404)
+                self.assertEqual(get("/../VERSION", headers)[0], 404)
+                hint = self.root / ".local/state/backyard-wildlife/available"
+                hint.parent.mkdir(parents=True)
+                major, minor, patch_num = (
+                    (server.WEB.parent / "VERSION").read_text().strip().split(".")
+                )
+                number = f"{major}.{minor}.{int(patch_num) + 1}"
+                hint.write_text(number + "\n")
+                self.assertEqual(
+                    json.loads(get("/matches", headers)[1])["update"], number
+                )
+                hint.write_text("<script>bad</script>")
+                self.assertNotIn("update", json.loads(get("/matches", headers)[1]))
+            finally:
+                app.shutdown()
+                thread.join(3)

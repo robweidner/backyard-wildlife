@@ -1,0 +1,295 @@
+"use strict";
+// Live calls arrive already mixed with the station's optional cue and fades.
+function createSound({ headers, canAuto, announce, selectClip }) {
+  const el = (id) => document.getElementById(id);
+  const mix = el("mix"),
+    warning = el("warning"),
+    replay = el("replay");
+  let ctx,
+    bus,
+    beat = 0,
+    timer,
+    active,
+    allowed = false,
+    auto = false,
+    cue = true;
+  let byEvent = new Map(),
+    previous,
+    target,
+    pending,
+    enabledAt = 0;
+  const ref = (row) => row && byEvent.get(row[0] + "/" + row[1]);
+  const available = (row) => !!ref(row);
+  const privacy = warning.textContent;
+  function audio() {
+    if (!ctx) {
+      ctx = new AudioContext();
+      bus = ctx.createGain();
+      bus.gain.value = 0;
+      bus.connect(ctx.destination);
+    }
+    if (ctx.state !== "running") ctx.resume().catch(() => mute());
+    return ctx;
+  }
+  function volume() {
+    if (bus)
+      bus.gain.setTargetAtTime(
+        timer ? (active ? 0.008 : 0.18) : 0,
+        ctx.currentTime,
+        0.14,
+      );
+  }
+  function chord() {
+    if (document.hidden || !timer) return;
+    const notes = [
+      [196, 293.66, 369.99, 440],
+      [164.81, 246.94, 293.66, 392],
+      [130.81, 196, 293.66, 329.63],
+      [146.83, 220, 293.66, 369.99],
+    ][beat++ % 4];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator(),
+        env = ctx.createGain(),
+        t = ctx.currentTime + i * 0.64;
+      osc.frequency.value = freq;
+      env.gain.setValueAtTime(0, t);
+      env.gain.linearRampToValueAtTime(0.105, t + 1.5);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + 7);
+      osc.connect(env).connect(bus);
+      osc.start(t);
+      osc.stop(t + 7.1);
+    });
+  }
+  function toggle(id, on) {
+    el(id).textContent = on ? "On" : "Off";
+    el(id).setAttribute("aria-pressed", String(on));
+  }
+  function render() {
+    el("sound").textContent = timer || auto ? "Sound on" : "Sound";
+    toggle("music", !!timer);
+    toggle("auto", auto);
+    toggle("chime", cue);
+    replay.hidden = !target && !active;
+    replay.textContent = active ? "Stop" : "Replay";
+    replay.title = target ? "From your yard · " + target[2] : "";
+  }
+  function stop() {
+    const op = active;
+    active = null;
+    op?.controller.abort();
+    if (op?.source) {
+      const t = ctx.currentTime;
+      op.gain.gain.setValueAtTime(1, t);
+      op.gain.gain.linearRampToValueAtTime(0, t + 0.055);
+      op.source.stop(t + 0.06);
+    }
+    volume();
+    render();
+    announce("");
+    op?.quiz?.("stopped");
+  }
+  function mute() {
+    clearInterval(timer);
+    timer = null;
+    auto = allowed = false;
+    previous = pending = target = null;
+    byEvent.clear();
+    el("allow").hidden = true;
+    mix.close();
+    stop();
+    if (ctx) ctx.close().catch(() => {});
+    ctx = bus = null;
+  }
+  async function play(row, kind, quiz) {
+    const id = ref(row);
+    if (active || document.hidden || !allowed || !id) {
+      quiz?.("unavailable");
+      return;
+    }
+    const op = { controller: new AbortController(), row, id, kind, quiz };
+    active = op;
+    render();
+    const context = audio();
+    const limit = setTimeout(() => op.controller.abort(), 8000);
+    try {
+      const res = await fetch("replay", {
+        method: "POST",
+        cache: "no-store",
+        mode: "same-origin",
+        credentials: "omit",
+        redirect: "error",
+        headers: {
+          ...headers,
+          "X-Birds-Clip": id + "/" + kind + "/" + Number(cue),
+        },
+        signal: op.controller.signal,
+      });
+      if (
+        !res.ok ||
+        res.headers.get("content-type") !== "audio/mpeg" ||
+        Number(res.headers.get("content-length")) > 256000
+      )
+        throw Error();
+      const bytes = await res.arrayBuffer();
+      if (!bytes.byteLength || bytes.byteLength > 256000) throw Error();
+      const clip = await context.decodeAudioData(bytes);
+      if (active !== op) return;
+      if (
+        op.controller.signal.aborted ||
+        document.hidden ||
+        context.state !== "running" ||
+        clip.duration > 8 ||
+        (kind === "auto" &&
+          (!auto || !canAuto() || Date.now() - row[0] * 1000 >= 12000))
+      )
+        throw Error();
+      op.source = context.createBufferSource();
+      op.gain = context.createGain();
+      op.source.buffer = clip;
+      op.source.connect(op.gain).connect(context.destination);
+      volume();
+      if (!quiz) announce("From your yard · " + row[2]);
+      op.source.onended = () => {
+        op.gain.disconnect();
+        if (op === active) {
+          active = null;
+          volume();
+          render();
+          announce("");
+          quiz?.("ended");
+        }
+      };
+      op.source.start(context.currentTime + 0.1);
+      quiz?.("playing");
+    } catch {
+      if (active === op) {
+        stop();
+        if (quiz) quiz("unavailable");
+        else announce("Clip unavailable");
+      }
+    } finally {
+      clearTimeout(limit);
+    }
+  }
+  function ask(action) {
+    if (allowed) return action();
+    pending = action;
+    warning.textContent = privacy;
+    el("allow").hidden = false;
+    if (!mix.open) mix.showModal();
+    el("allow").focus();
+  }
+  el("allow").onclick = () => {
+    if (!pending) return;
+    allowed = true;
+    const action = pending;
+    pending = null;
+    mix.close();
+    action();
+  };
+  mix.onclose = () => {
+    pending = null;
+    el("allow").hidden = true;
+  };
+  el("done").onclick = () => mix.close();
+  el("sound").onclick = () => {
+    mix.showModal();
+  };
+  el("music").onclick = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    } else {
+      audio();
+      timer = setInterval(chord, 6700);
+      chord();
+    }
+    volume();
+    render();
+  };
+  el("auto").onclick = () => {
+    if (auto) {
+      auto = false;
+      if (active?.kind === "auto") stop();
+      render();
+    } else
+      ask(() => {
+        audio();
+        enabledAt = Date.now();
+        auto = true;
+        render();
+      });
+  };
+  el("chime").onclick = () => {
+    cue = !cue;
+    render();
+  };
+  el("quiet").onclick = () => {
+    const before = { byEvent, previous, target };
+    mute();
+    ({ byEvent, previous, target } = before);
+    render();
+  };
+  replay.onclick = () => {
+    if (active) return stop();
+    const row = target;
+    if (row) {
+      selectClip(row);
+      ask(() => play(row, "manual"));
+    }
+  };
+  function update(data, chosen) {
+    byEvent = new Map(
+      (data.clips || []).map(([stamp, taxon, key]) => [
+        stamp + "/" + taxon,
+        key,
+      ]),
+    );
+    el("clipStatus").textContent = byEvent.size
+      ? "Open Logbook and choose a bird marked ♪ to replay its call."
+      : "Replay appears when the next bird recording is ready.";
+    if (active && ref(active.row) !== active.id) stop();
+    target = chosen
+      ? available(chosen)
+        ? chosen
+        : null
+      : data.events.findLast(available);
+    // A single may follow a recorded match in the same poll.
+    const last = target;
+    const prev = previous;
+    previous = data.at;
+    render();
+    if (
+      auto &&
+      prev &&
+      last &&
+      !chosen &&
+      canAuto() &&
+      last[0] > prev &&
+      last[0] * 1000 > enabledAt &&
+      Date.now() - last[0] * 1000 < 12000
+    )
+      play(last, "auto");
+  }
+  return {
+    update,
+    ask,
+    available,
+    stop,
+    mute,
+    get busy() {
+      return !!active;
+    },
+    // Changing the featured bird must never advance the automatic playback cursor.
+    focus(row) {
+      target = row;
+      render();
+    },
+    quiz(row, current, notify) {
+      warning.textContent = privacy;
+      ask(() => {
+        if (current()) play(row, "manual", notify);
+      });
+    },
+  };
+}

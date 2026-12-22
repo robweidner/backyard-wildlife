@@ -1,7 +1,92 @@
 # Backyard Wildlife
 
-A local birding field guide and wildlife listener for Raspberry Pi. Learn a song, look up who has been calling and keep recordings in the household.
+Turn a Raspberry Pi and a USB microphone into a local field guide. Watch recent species rotate across the screen, tap a bird for a listening tip, or play **Name that bird** with clips from your own yard.
 
-This is an early source preview. The station listens only when started explicitly. See [CONTRIBUTING.md](CONTRIBUTING.md) before sharing a change or a field report.
+**0.1 source preview.** The display and listener run on the same computer. This edition has no cloud account, household-specific artwork, remote TV pairing or phone access. A self-contained demo runs without a microphone, model downloads or third-party Python packages.
 
-Original code is available under [Apache 2.0](LICENSE). Photographs and separately downloaded models retain their own terms.
+## Try the demo
+
+On Linux or macOS with Python 3.11 or newer, run the following commands.
+
+```sh
+git clone https://github.com/robweidner/backyard-wildlife.git
+cd backyard-wildlife
+python3 -m backyard --check
+python3 -m backyard --demo
+```
+
+Open the private URL printed in the terminal in a recent Chromium browser on that computer. Keep the full URL private. The page removes its session key from the address bar. To reconnect, use the original URL from the terminal. Press Ctrl+C to stop.
+
+The demo simulates a calling group and uses example coordinates. It contains no recordings. Tap the species count to see the last five minutes. Tap a bird to hold its card, then **Resume** to rotate every 12 seconds. **Show yard** hides the controls.
+
+## Listen on a Pi
+
+Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. A Pi 4 or newer is recommended for the extra audio passes. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.
+
+On Raspberry Pi OS with Python 3.11 or 3.13, install the tools and keep the virtual environment outside the checkout.
+
+```sh
+sudo apt install python3-venv alsa-utils ffmpeg
+python3 -m venv "$HOME/.local/share/backyard-wildlife/venv"
+. "$HOME/.local/share/backyard-wildlife/venv/bin/activate"
+python -m pip install -r requirements.txt
+arecord -L
+```
+
+Read the [BirdNET 2.4 model terms](https://github.com/birdnet-team/BirdNET-Analyzer#license) first. The following command downloads the model files to your user account and verifies three pinned SHA-256 digests. These files are separate from the code and required only for listening.
+
+```sh
+python -m backyard --fetch-models
+```
+
+Replace the device and example coordinates below. Choose a named device from `arecord -L` and use approximate latitude and longitude for regional and seasonal filtering and sunlight. West and south are negative. The station uses the system time zone for the model calendar and display.
+
+```sh
+python -m backyard --listen --device plughw:CARD=Device,DEV=0 \
+  --latitude 40 --longitude -75 --name "Garden" --overlap
+```
+
+Wait a few seconds for the first fresh microphone reading. Closing the browser leaves the listener running. **Press Ctrl+C in the terminal to stop listening.** Creating the empty file `~/.local/state/backyard-wildlife/PAUSE` also stops live capture and blocks the next start. Move it aside and start a new session to resume.
+
+| Option | What changes |
+| --- | --- |
+| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. |
+| `--clips` | Keep up to 48 repeated bird matches and 12 dog samples in memory. Allow playback in the browser. A quiz appears when there are three illustrated species and at least one playable bird. |
+| `--bats` | Try a native 96 kHz mono S16_LE input for possible ultrasonic sweeps. If unavailable, the station tries normal 48 kHz listening. A high sample rate alone cannot establish microphone sensitivity. |
+| `--photos DIR` | Use your own local `sunset.jpg`. Optional matching `dawn.png`, `noon.png`, `dusk.png` and `night.png` blend as the sun moves. Keep each image under 20 MB outside the repo. Without images a landscape follows the sun. |
+
+### What counts
+
+A single regional model score of at least 95% can appear on the display. Otherwise the same species needs two scores of at least 80% in separate windows 3 to 30 seconds apart. Only a repeated full-window winner is eligible for a bird recording. Additional detections stay in the log as metadata. The guide includes 22 illustrated species and falls back to the scientific name for others.
+
+A loud bird can still mask a quiet one. [Our small controlled comparison](docs/overlap.md) shows when the extra passes helped. Counts describe recently detected species. The system cannot tell how many individual birds are present.
+
+**Activity** groups likely dog sounds and possible squirrel sounds no more than 15 seconds apart into one event per kind. These are experimental sound matches. Bat passes require several descending ultrasonic sweeps. They are unconfirmed and have no saved audio.
+
+### Privacy and storage
+
+The web server binds only to loopback. Access to matches, images you supply and replay requires the per-session key. The app does not upload audio. Live clips are optional and last only for the session, up to 24 hours. Speech screening and a replay cooldown reduce accidental recording and feedback. Clips can still contain voices. Never expose the server or paste its private URL into an issue.
+
+A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up to 150 bird matches and 512 events per wildlife log. The viewer hides entries older than 24 hours. Expired rows can remain on disk until another event rewrites the log. The log has no audio. To clear it, stop the listener and move the file aside. Models live in `~/.local/share/backyard-wildlife/models`.
+
+## Updates and removal
+
+This preview runs from a checkout. Review changes and use `git pull --ff-only` while stopped. Reinstall dependencies if they changed. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
+
+To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
+
+## Development
+
+Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone. OpenSSH and FFmpeg are needed for the full suite.
+
+```sh
+python -m unittest discover -s tests
+```
+
+For optional browser checks use Node 22, then run `npm install --no-save --package-lock=false @playwright/test@1.66.1`, `npx playwright install chromium` and `node tests/browser.mjs`. The checks use simulated local responses. See [Contributing](CONTRIBUTING.md).
+
+## Credits and terms
+
+- Original code is [Apache 2.0](LICENSE). See [NOTICE](NOTICE).
+- Each guide photo keeps its own attribution and license in [Credits](web/guide/Credits.txt). Guide entries link to source photographs and Cornell Lab of Ornithology species accounts.
+- BirdNET 2.4 by the BirdNET team is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The [model and label files](https://github.com/Nachtzuster/BirdNET-Pi/tree/88985a3a6fb1931a33f26ba1c46717a2a444c5b7/model) are retrieved separately. Read the [upstream license](https://github.com/birdnet-team/BirdNET-Analyzer#license) before use. The code license does not grant commercial rights to those weights.

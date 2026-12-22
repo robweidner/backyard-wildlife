@@ -1,0 +1,456 @@
+/* Keep the yard and the large field-guide portrait visible above the live list. */
+[data-yard] body {
+  padding: 3.4vh 4vw 3.6vh;
+}
+[data-yard] header {
+  padding-bottom: 1.8vh;
+}
+[data-yard] #bar {
+  padding-top: 1.8vh;
+}
+[data-yard] #bar nav {
+  gap: 0.58vw;
+}
+[data-yard] #bar button {
+  font-size: 1.36vw;
+  min-height: 4.1vw;
+  padding-inline: 0.76em;
+}
+[data-yard] #bar #footer {
+  font-size: 1.21vw;
+  max-width: 16.5vw;
+}
+[data-yard] #bird {
+  font-size: 4.88vw;
+  overflow-wrap: anywhere;
+}
+[data-yard] #when {
+  font-size: 1.36vw;
+}
+[data-yard] #detail {
+  font-size: 1.76vw;
+  min-height: 3em;
+  line-height: 1.35;
+}
+[data-yard] #count {
+  margin-top: 1.16vw;
+}
+[data-yard] #portrait {
+  width: 36vw;
+}
+[data-yard] #photo {
+  height: 39vh;
+}
+[data-yard] #credit {
+  text-wrap: balance;
+}
+#chorus {
+  display: flex;
+  align-items: center;
+  gap: 0.85vw;
+  padding: 1.42vw 0;
+  border-top: 1px solid #f5f1d944;
+}
+#chorus button {
+  font-size: 1.44vw;
+  padding: 0.7vw 1.1vw;
+  min-height: 4.35vw;
+  flex-shrink: 0;
+  justify-content: center;
+}
+#chorus #recentBirds {
+  align-items: flex-start;
+  flex-direction: column;
+  min-width: 10vw;
+  padding: 0;
+  gap: 0.18vw;
+  border: 0;
+  border-radius: 0.6vw;
+  background: none;
+  text-align: left;
+  color: #fff9e9;
+}
+#recentBirds strong {
+  font:
+    normal 2.15vw/1.06 Georgia,
+    serif;
+  letter-spacing: -0.04em;
+}
+#recentBirds small {
+  font-size: 1.3vw;
+  font-weight: 550;
+  color: #e7d4a7;
+}
+#flock {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 0.7vw;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  scrollbar-width: thin;
+  scrollbar-color: #fff6 transparent;
+  padding: 0.42vw;
+  color: #ebe4cc;
+  font-size: 1.48vw;
+}
+#flock button,
+#rosterList button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 0.58vw 0.95vw 0.58vw 0.58vw;
+  gap: 0.8vw;
+  border-radius: 1vw;
+  background: #0a2524b8;
+  border-color: #f5f1d950;
+  color: #fff9e9;
+}
+#flock button {
+  width: clamp(16.8vw, 31.6%, 19.6vw);
+  min-height: 6vw;
+}
+@media (aspect-ratio > 5/4) {
+  #chorus:has(#quiz[hidden]) #flock button {
+    width: min(calc((100% - 2.1vw) / 4), 19.6vw);
+  }
+  #flock {
+    align-items: stretch;
+  }
+}
+#flock button[aria-pressed="true"],
+#rosterList button[aria-pressed="true"],
+#quiz {
+  background: #f8dfaa;
+  color: #162f27;
+  border-color: #f8dfaa;
+}
+#flock button:hover,
+#rosterList button:hover {
+  border-color: #f8dfaa;
+}
+#flock img,
+#rosterList img {
+  width: 4.2vw;
+  height: 4.2vw;
+  object-fit: cover;
+  border-radius: 0.64vw;
+  flex: none;
+}
+#flock span,
+#rosterList span {
+  display: grid;
+  gap: 0.28vw;
+  font-size: 1.3vw;
+  line-height: 1.11;
+}
+#flock b {
+  font-weight: 650;
+  text-wrap: balance;
+}
+#flock small,
+#rosterList small {
+  font-weight: 480;
+  font-size: 1.14vw;
+  opacity: 0.9;
+}
+#quiz {
+  max-width: 10vw;
+  line-height: 1.16;
+}
+#cycle {
+  min-width: 7.9vw;
+}
+#roster,
+#birdQuiz {
+  width: 76vw;
+  max-height: 91vh;
+  padding: 2.6vw 3vw;
+}
+#roster button,
+#birdQuiz button {
+  min-height: 4.35vw;
+  font-size: 1.48vw;
+}
+#rosterList {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.8vw;
+  margin-top: 1.6vw;
+  max-height: 50vh;
+  overflow-y: auto;
+  touch-action: pan-y;
+  padding: 0.45vw;
+}
+#rosterList span {
+  font-size: 1.54vw;
+}
+#rosterList small {
+  font-size: 1.3vw;
+}
+#choices {
+  margin: 1.9vw 0 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1.12vw;
+}
+#choices button {
+  padding: 0.6vw 0.6vw 0.85vw;
+  flex-direction: column;
+  border-radius: 1.3vw;
+  overflow: hidden;
+  min-width: 0;
+  gap: 0.6vw;
+}
+#choices img {
+  width: 100%;
+  height: 19vh;
+  object-fit: cover;
+  border-radius: 0.9vw;
+}
+#choices span {
+  text-wrap: balance;
+}
+/* Keep the head visible when a portrait fills a landscape frame. */
+[data-yard]
+  img:is(
+    [src$="/baeolophus-atricristatus.jpg"],
+    [src$="/melanerpes-carolinus.jpg"],
+    [src$="/cardinalis-cardinalis.jpg"],
+    [src$="/cyanocitta-cristata.jpg"],
+    [src$="/dryobates-pubescens.jpg"]
+  ) {
+  object-position: 50% 8%;
+}
+[data-yard]
+  img:is([src$="/spinus-tristis.jpg"], [src$="/poecile-carolinensis.jpg"]) {
+  object-position: 50% 20%;
+}
+[data-yard] img[src$="/melanerpes-aurifrons.jpg"] {
+  object-position: 75% 50%;
+}
+#choices small {
+  font-size: 0.94vw;
+  font-weight: 400;
+  opacity: 0.85;
+}
+#choices button:disabled {
+  cursor: default;
+  background: #0a3029;
+  color: #fff9e9;
+  outline: 0;
+}
+#choices .right:disabled {
+  background: #d5f4bc;
+  color: #0a3029;
+}
+#choices .wrong:disabled {
+  border-color: #f7b88c;
+  opacity: 0.72;
+}
+#verdict {
+  margin: 1.25vw 0;
+  min-height: 4em;
+  font-size: 1.55vw;
+  line-height: 1.35;
+}
+#hearCall {
+  background: #f8dfaa;
+  color: #162f27;
+  min-width: 12vw;
+  justify-content: center;
+}
+#flock span,
+#rosterList span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#flock:empty {
+  flex: 1;
+}
+#bar button:disabled,
+#recentBirds:disabled {
+  cursor: default;
+}
+@media (max-aspect-ratio: 5/4) {
+  [data-yard] body {
+    padding: 3vh 4vw;
+  }
+  .brand {
+    font-size: max(20px, 4vw);
+  }
+  #time,
+  #place,
+  #status {
+    font-size: max(13px, 2.4vw);
+  }
+  #place {
+    order: 2;
+    max-width: 100%;
+    width: 100%;
+    padding: 0;
+    border: 0;
+  }
+  [data-yard] #bird {
+    font-size: clamp(30px, 7vw, 56px);
+  }
+  [data-yard] #detail {
+    font-size: max(16px, 2.6vw);
+    min-height: auto;
+  }
+  [data-yard] #detailTopic,
+  [data-yard] #count,
+  [data-yard] #when,
+  [data-yard] #credit {
+    font-size: max(13px, 2.5vw);
+  }
+  [data-yard] #portrait {
+    width: 100%;
+  }
+  [data-yard] #photo {
+    height: clamp(155px, 30vh, 42vw);
+    border-radius: 12px;
+  }
+  #chorus {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 1.8vh 0;
+  }
+  #chorus button,
+  [data-yard] #bar button,
+  #birdQuiz button,
+  #roster button,
+  #activityLog button {
+    font-size: max(14px, 2.6vw);
+    min-height: 44px;
+    border-radius: 22px;
+  }
+  #recentBirds strong {
+    font-size: max(19px, 3.2vw);
+  }
+  #recentBirds small,
+  #flock small,
+  #rosterList small,
+  [data-yard] #bar #footer {
+    font-size: max(12px, 2.4vw);
+  }
+  [data-yard] #bar #footer {
+    max-width: 100%;
+    text-align: center;
+  }
+  #quiz {
+    max-width: none;
+  }
+  #chorus #recentBirds {
+    margin-right: auto;
+    padding-right: 6px;
+  }
+  #flock {
+    order: 2;
+    width: 100%;
+    flex: 1 0 100%;
+    gap: 8px;
+    font-size: 14px;
+  }
+  #flock button {
+    width: min(210px, calc((100% - 8px) / 2));
+  }
+  #flock button,
+  #rosterList button {
+    padding: 6px;
+    border-radius: 12px;
+    gap: 8px;
+  }
+  #flock img,
+  #rosterList img {
+    width: 44px;
+    height: 44px;
+    border-radius: 6px;
+  }
+  #flock span,
+  #rosterList span {
+    font-size: max(14px, 2.4vw);
+  }
+  #birdQuiz,
+  #roster,
+  #activityLog {
+    width: 94vw;
+    padding: 4vw;
+    border-radius: 16px;
+  }
+  #birdQuiz .line,
+  #roster .line,
+  #activityLog .line {
+    flex-direction: row;
+    text-align: left;
+  }
+  .over,
+  #choices small {
+    font-size: max(12px, 2.2vw);
+  }
+  h2 {
+    font-size: max(22px, 4.6vw);
+  }
+  #rosterList {
+    gap: 6px;
+  }
+  #choices {
+    margin-top: 12px;
+    gap: 6px;
+  }
+  #choices button {
+    border-radius: 12px;
+    padding: 6px;
+  }
+  #choices img {
+    height: min(17vh, 22vw);
+    border-radius: 7px;
+  }
+  #choices span {
+    overflow-wrap: anywhere;
+  }
+  #verdict,
+  #events,
+  #monitor,
+  .help {
+    font-size: max(14px, 2.6vw);
+  }
+  #kinds button {
+    gap: 6px;
+    padding: 8px;
+  }
+  #events li {
+    gap: 8px;
+  }
+  #events button {
+    min-width: 5em;
+  }
+  #bar nav {
+    row-gap: 6px;
+  }
+}
+@media (max-width: 560px) {
+  #rosterList,
+  #choices {
+    grid-template-columns: 1fr;
+  }
+  #choices button {
+    display: grid;
+    grid-template-columns: 25vw 1fr;
+    text-align: left;
+    column-gap: 10px;
+    align-content: center;
+  }
+  #choices img {
+    grid-row: span 2;
+  }
+  #choices span {
+    align-self: end;
+  }
+  #choices small {
+    align-self: start;
+  }
+}
