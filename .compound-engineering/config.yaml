@@ -1,0 +1,58 @@
+# Autonomous mode for this repository. Read from the default branch only.
+# Opens pull requests at first. After five clean landings of its own in one kind of work,
+# it may merge that kind itself.
+autonomous_profile: balanced
+autonomous_motions: [main-red, bugs, backlog]
+autonomous_open_pr_cap: 3
+
+autonomous_landing: pull-request
+autonomous_ci: required
+autonomous_merge_method: merge
+
+# The review bot comments on every pull request. Without this entry its comments block every merge.
+# The override keeps its own code from being run or merged.
+autonomous_trusted_authors: ['chatgpt-codex-connector[bot]']
+autonomous_overrides:
+  - { author: 'chatgpt-codex-connector[bot]', max: report }
+
+# Run from a clean copy. None of these opens a microphone or reads a real station's files.
+autonomous_checks:
+  - { run: 'uv venv -q --python 3.11 .venv && uv pip install -q -p .venv -r requirements.txt && mkdir -p "$TMPDIR/home" && HOME="$TMPDIR/home" .venv/bin/python -m unittest discover -s tests' }
+  - { run: 'npm install --no-save --package-lock=false @playwright/test@1.66.1 && BROWSER_CHANNEL=chrome node tests/*.mjs', paths: "web/* tests/*.mjs" }
+  - { run: python3 -m backyard --check }
+
+# Changes to these files wait for the maintainer at every profile.
+autonomous_judges:
+  - updates/*
+  - packaging/*
+  - tests/test_updates.py
+  - docs/updates.md
+  - VERSION
+  - requirements.txt
+  - backyard/__main__.py
+  - backyard/listener.py
+  - backyard/models.py
+  - backyard/overlap.py
+  - backyard/server.py
+  - backyard/sound_settings.py
+  - backyard/weather.py
+  - web/preferences.js
+  - web/sound.js
+
+autonomous_landing_steps:
+  - The pull request references its GitHub issue and fills in the pull request template
+  - The branch and title carry the maintainer's tracker identifier when the issue names one, and no other private tracker content appears
+  - Packaging changes were installed from a clean checkout, and the pull request says how
+  - The pull request lists every hardware or field check that was not done, and does not call a merge a release or a device verification
+
+autonomous_rules:
+  - No work starts on an issue labeled claimed, and nothing lands that does part of one
+  - Releases, version changes, tags and anything published to a download or update channel wait for Rob
+  - Anything that creates, reads, moves, names or replaces a signing key, or changes which key a station trusts, waits for Rob
+  - Anything that changes when the microphone starts, stops, pauses or is tested waits for Rob
+  - Anything that changes what is recorded, kept, replayed or sent off the station, or how a household gives or withdraws consent, waits for Rob
+  - Anything that changes how a station checks for, verifies, installs, schedules or rolls back updates waits for Rob
+  - Anything that lets another device reach the station, or changes its session key, waits for Rob
+  - New dependencies, models and photos, and changes to their license terms, wait for Rob
+  - Nothing private enters the repository. No recordings, household names, locations, device identifiers, pairing links, keys or logs
+  - No work starts a microphone or touches a running station. Tests use synthetic data
