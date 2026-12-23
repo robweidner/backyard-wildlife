@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import os
 import random
 import re
 import secrets
@@ -122,23 +123,70 @@ class Share:
         self._thread = self._live = None
         self._link = None
         self._unsaved = False  # something was stopped, but the card does not know
+        # Written while the settings cannot be read: they count as off after that.
+        self._note = folder / "share.off"
+        self._noted = None  # what it says
+        self._unread = False
+        self._erase_too = False  # an erase to do once the key can be read
+        self._state = {"v": 1, "state": "off"}
         self._fresh()
-        try:
-            self._state = self._load()
-            if self._state["state"] == "on":
-                # A card that takes no changes may have missed that sharing is off.
-                self._save()
-                self._seen = self._state["cursor"]
-                sightings.keep_clips("share", bool(self._state["clips_text"]))
-        except Exception:
-            known = getattr(self, "_state", {"v": 1})
-            self._state = known | {"erase": False, "update": None}
-            self._stop("off", "not_saved")
-            self._unsaved = True
+        self._open(first=True)
 
-    def _load(self):
+    def _open(self, first=False):
+        """Read the settings. After any trouble, only the key and an erase remain.
+
+        A file that cannot be read is never written over, since it may hold the key
+        and an erase the owner asked for. Sharing stays off, and the sharing thread
+        tries to read it again.
+        """
+        self._unread = True
+        try:
+            note = read_private(self._note)
+            if note is not None:
+                self._noted = note
+                self._erase_too |= note == b"erase"
+            saved = read_private(self._path)
+        except (OSError, ValueError):
+            if first:
+                self._stop("off", "not_saved")
+            self._keep()
+            return
+        self._unread = False
+        if first and note is None:
+            try:
+                self._state = self._trusted(saved)
+                if self._state["state"] == "on":
+                    # A card that takes no changes may have missed that sharing is off.
+                    self._save()
+                    self._seen = self._state["cursor"]
+                    self._sightings.keep_clips("share", bool(self._state["clips_text"]))
+                return
+            except Exception:
+                pass  # start with sharing off instead
+        self._state = self._kept(saved)
+        self._stop("off", "not_saved")
+        self._keep()
+
+    def _kept(self, saved):
+        """The key and a wanted erase, as far as the content makes sense."""
+        try:
+            state = json.loads(saved or b"{}")
+            made = {
+                "station_id": text(state["station_id"], r"[0-9a-f]{32}"),
+                "station_key": text(state["station_key"], r"[0-9A-Za-z_-]{43}"),
+            }
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return {"v": 1}
+        hint, valid = state.get("account_hint"), state.get("valid")
+        return made | {
+            "v": 1,
+            "account_hint": plain(hint, 100) if isinstance(hint, str) else None,
+            "erase": state.get("erase") is True or self._erase_too,
+            "valid": valid if type(valid) is int else int(self._now()),
+        }
+
+    def _trusted(self, saved):
         """What the card says, if every part of it can be used."""
-        saved = read_private(self._path)
         if saved is None:
             return {"v": 1, "state": "off"}
         state = json.loads(saved)
@@ -190,15 +238,31 @@ class Share:
         self._clips_open = True
 
     def _save(self, **changes):
+        if self._unread:
+            raise OSError("The sharing settings cannot be read")
         state = self._state | changes
         write_private(self._path, json.dumps(state).encode())
-        self._state, self._unsaved = state, False
+        self._state = state
+        if self._noted:
+            write_private(self._note, None)
+            self._noted = None
+        self._unsaved = False
 
     def _keep(self, **changes):
         """Save something that was stopped. It stays stopped if the card fails."""
         self._state = self._state | changes
         try:
-            self._save()
+            if self._unread:
+                # Once is enough, and "off" never replaces a note about an erase.
+                if self._erase_too and self._noted != b"erase":
+                    write_private(self._note, b"erase")
+                    self._noted = b"erase"
+                elif not os.path.lexists(self._note):
+                    write_private(self._note, b"off")
+                self._noted = self._noted or b"off"
+                self._unsaved = False
+            else:
+                self._save()
         except OSError:
             self._unsaved = True  # the sharing thread tries again
 
@@ -268,6 +332,8 @@ class Share:
                 raise ValueError("An account is waiting to be confirmed")
             if not self._sightings.clock_ok():
                 raise OSError("The clock is not confirmed")
+            if self._unread:  # a new link would write over the old key
+                raise OSError("The sharing settings cannot be read")
             self._link = None
             self._changed()
             turn = self._turn
@@ -352,7 +418,8 @@ class Share:
         with self._wake:
             self._link = None
             self._changed()  # first, whatever the card does
-            self._stop("off")
+            self._stop("off", "not_saved" if self._unread else None)
+            self._erase_too = self._unread and bool(erase or self._erase_too)
             erase = bool(erase or self._state.get("erase")) and (
                 "station_key" in self._state
             )
@@ -389,7 +456,9 @@ class Share:
                 if self._closed:
                     return
                 turn = self._turn
-                if self._unsaved:
+                if self._unread:
+                    self._open()
+                elif self._unsaved:
                     self._keep()
             try:
                 delay = self._step(turn)
@@ -398,7 +467,7 @@ class Share:
             except Exception:
                 delay = self._trouble(turn)
             with self._wake:
-                if self._unsaved:
+                if self._unsaved or self._unread:
                     delay = min(delay, self._retry)
                 if turn == self._turn and not self._closed:
                     self._wake.wait(max(0.05, delay))

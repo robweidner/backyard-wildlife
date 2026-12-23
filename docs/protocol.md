@@ -219,7 +219,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 - `user_code`, `verify_url` and `expires_s` appear only while the state is `linking`, so that a reloaded page can still show the link code. `expires_s` is the time left.
 - `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
-- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off.
+- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off. The station must not write over settings it cannot read. It keeps trying to read them, and refuses to turn sharing on until it can. Then sharing is still off, and the station keeps only its key and a wanted erase.
 - `erasing` is true from `share-erase` until the cloud confirms it. Sharing cannot be turned on in that time.
 - `unsaved` is true while something that was turned off is off, but the station could not save that yet. The station must stop first and save second, and must keep trying to save.
 - `notice` is the cloud's closing notice, up to 500 characters of plain text.

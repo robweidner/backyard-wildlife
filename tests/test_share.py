@@ -462,6 +462,109 @@ class ShareTests(unittest.TestCase):
             self.assertFalse(self.sightings.wants("share"))
         self.quiet_for(0.2)
 
+    def unreadable(self, names=("share.json",), error=OSError("bad read")):
+        real = share.read_private
+
+        def read(path, *limit):
+            if path.name in names:
+                raise error
+            return real(path, *limit)
+
+        return patch.object(share, "read_private", read)
+
+    def test_a_read_error_leaves_the_file_and_later_keeps_the_key(self):
+        path = self.root / "share.json"
+        for error in (OSError("bad read"), ValueError("Expected a private file")):
+            with self.subTest(error):
+                self.on(clips=True)
+                self.share.close()
+                good = path.read_bytes()
+                with self.unreadable(error=error):
+                    self.share = self.make()
+                    status = self.share.status()
+                    self.assertEqual((status["state"], status["clips"]), ("off", "off"))
+                    self.assertEqual(status["problem"], "not_saved")
+                    self.assertFalse(self.sightings.wants("share"))
+                    with self.assertRaises(OSError):
+                        self.share.turn_on()
+                    self.share.turn_off()
+                    self.quiet_for(0.3)
+                    self.assertEqual(path.read_bytes(), good)
+                # Once it can be read, only the key is kept. Sharing stays off.
+                self.until(lambda: self.share.status()["account_hint"])
+                self.until(lambda: json.loads(path.read_bytes())["state"] == "off")
+                saved = json.loads(path.read_bytes())
+                self.assertEqual(saved["station_key"], json.loads(good)["station_key"])
+                self.assertEqual(self.restart("0.9.0")["state"], "off")
+                self.quiet_for(0.2)
+                self.share.turn_off(erase=True)
+                self.until(lambda: self.id not in self.cloud.stations)
+
+    def test_a_read_error_does_not_forget_a_wanted_erase(self):
+        def before():
+            self.cloud.always = (503, b"{}", {})
+            self.share.turn_off(erase=True)
+
+        def during():
+            self.share.turn_off(erase=True)
+
+        for asked in (before, during):
+            for restart in (False, True):
+                with self.subTest(asked.__name__, restart=restart):
+                    self.on()
+                    if asked is before:
+                        asked()
+                    self.share.close()
+                    with self.unreadable():
+                        self.share = self.make()
+                        self.cloud.always = None
+                        if asked is during:
+                            asked()
+                        self.quiet_for(0.2)
+                        if restart:
+                            self.share.close()
+                    if restart:
+                        self.share = self.make()
+                    self.until(lambda: self.id not in self.cloud.stations)
+                    self.until(lambda: not self.share.status()["erasing"])
+
+    def test_off_after_a_read_error_holds_over_a_restart(self):
+        self.on(clips=True)
+        self.share.close()
+        write = patch.object(share, "write_private", wraps=share.write_private)
+        with self.unreadable(), write as writes:
+            self.share = self.make()
+            self.share.turn_off()
+            self.assertFalse(self.share.status()["unsaved"])
+            time.sleep(0.3)  # several tries to read, but one write
+            self.assertEqual(writes.call_count, 1)
+            self.share.close()
+        # The power went before the settings could be read again.
+        self.assertEqual(
+            json.loads((self.root / "share.json").read_bytes())["state"], "on"
+        )
+        self.share = self.make()
+        self.assertEqual(self.share.status()["state"], "off")
+        self.assertFalse(self.sightings.wants("share"))
+        self.quiet_for(0.3)
+        # A new link later works as usual, also after another restart.
+        self.share.turn_off()
+        self.on()
+        self.assertEqual(self.restart()["state"], "on")
+
+    def test_content_that_makes_no_sense_still_keeps_a_wanted_erase(self):
+        self.on()
+        self.cloud.always = (503, b"{}", {})
+        self.share.turn_off(erase=True)
+        self.share.close()
+        path = self.root / "share.json"
+        state = json.loads(path.read_bytes())
+        path.write_text(json.dumps({**state, "notice": 7, "state": "maybe"}))
+        self.cloud.always = None
+        self.share = self.make()
+        self.assertEqual(self.share.status()["state"], "off")
+        self.until(lambda: self.id not in self.cloud.stations)
+
     def test_a_relayed_hello_from_another_address_gets_nothing(self):
         self.on()
         self.share.close()
