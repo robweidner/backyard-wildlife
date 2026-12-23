@@ -136,8 +136,9 @@ class Door(ThreadingHTTPServer):
                     waiting = [r for r in held if self.busy[r][1]]
                     if not waiting:
                         return self.shutdown_request(request)
-                    self._cut(waiting[0])
+                    # Off the list first: once cut, its own thread removes it too.
                     del self.busy[waiting[0]]
+                    self._cut(waiting[0])
             self.busy[request] = [time.monotonic(), True, sender]
         try:
             super().process_request(request, client_address)
