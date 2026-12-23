@@ -1,7 +1,7 @@
 // The service's field checks, without Docker. node --test cloud/tests/protocol.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkClip, helloProof, hex, readConsent, readEmpty, readEvents, readHello, readPoll, readSignIn, sha256 } from "../supabase/functions/_shared/protocol.ts";
+import { checkClip, helloProof, hex, readConsent, readEmpty, readEvents, readHello, readPoll, readSignIn, senderHash, sha256 } from "../supabase/functions/_shared/protocol.ts";
 import { chirp, digest, example, withExtras } from "./shared.mjs";
 
 const refused = (code, work) => assert.throws(work, (error) => error.code === code || assert.fail(`${error.code ?? error} instead of ${code}`));
@@ -60,7 +60,23 @@ test("the hello proof matches the protocol's test values", async () => {
   const { station_id, station_key } = example("link-poll-reply");
   const hash = await sha256(station_key);
   assert.equal(hex(hash), "ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0");
-  assert.equal(await helloProof(hash, station_id, "ffeeddccbbaa99887766554433221100"), "b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd");
+  const { nonce } = example("hello");
+  const { proof } = example("hello-reply");
+  assert.equal(await helloProof(hash, "sharing.example.org", station_id, nonce), proof);
+  assert.notEqual(await helloProof(hash, "old.example.org", station_id, nonce), proof);
+});
+
+test("a sender is one address, kept only as a keyed hash", async () => {
+  const key = "k".repeat(32);
+  const of = (value) => senderHash(value, key);
+  assert.match(await of("203.0.113.7"), /^[0-9a-f]{64}$/);
+  assert.notEqual(await of("203.0.113.7"), await of("203.0.113.8"));
+  assert.notEqual(await of("203.0.113.7"), await senderHash("203.0.113.7", "x".repeat(32)));
+  assert.equal(await of("::ffff:203.0.113.7"), await of(" 203.0.113.7 "));
+  // One home has a whole /64 of IPv6 addresses.
+  assert.equal(await of("2001:db8:1:2::1"), await of("2001:DB8:1:2:ffff:0:0:9"));
+  assert.notEqual(await of("2001:db8:1:2::1"), await of("2001:db8:1:3::1"));
+  for (const bad of [null, "", "203.0.113.7, 198.51.100.1", "203.0.113.256", "localhost", "1:2", "::1]/", "12345::", "1.2.3"]) assert.equal(await of(bad), null, String(bad));
 });
 
 test("a clip needs the exact length, header and hash", async () => {

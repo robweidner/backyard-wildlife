@@ -97,7 +97,12 @@ class Box {
     return this.send("PUT", "/v1/box/clips/" + id, data, { "Content-Type": type, "X-Content-SHA256": hash });
   }
 }
-const start = () => http("/functions/v1/box/v1/link/start", { key: null });
+const start = (headers = {}) => http("/functions/v1/box/v1/link/start", { key: null, headers });
+/** One of the box function's own calls, made directly. */
+const inner = (name, box, args = {}) =>
+  http("/rest/v1/rpc/" + name, { key: SECRET, body: { station: box.id, key_hash: "\\x" + digest(box.key), ...args } });
+// Everything here comes from one address, so the limits per sender are raised.
+const WIDE = "asks_an_hour = 100000, links_an_hour = 100000";
 const poll = (device_code) => http("/functions/v1/box/v1/link/poll", { key: null, body: { v: 1, device_code } });
 async function link(person) {
   const { json } = await start();
@@ -134,7 +139,7 @@ let anna, ben, viewer, stranger, a, b;
 
 before(async () => {
   sql(`insert into public.approved_owners (email) values ('${address("anna")}'), ('${address("ben")}');
-       update public.service set paused = false, clips_paused = false, ended = false, events_gap_s = 0, notice = null`);
+       update public.service set paused = false, clips_paused = false, ended = false, events_gap_s = 0, notice = null, ${WIDE}`);
   [anna, ben] = await Promise.all([signIn(address("anna")), signIn(address("ben"))]);
   [a, b] = [await home(anna), await home(ben)];
   // Ben invites a viewer, and also someone who later has no place anywhere.
@@ -153,6 +158,101 @@ test("an unknown address gets the same answer and no email", async () => {
   assert.equal(sql(`select count(*) from auth.users where email = '${unknown}'`), "0");
   for (const [path, body] of [["signup", { email: unknown, password: "a long password 1" }], ["otp", { email: unknown, create_user: true }]])
     assert((await http("/auth/v1/" + path, { body })).status >= 400, path + " must stay closed");
+});
+
+test("one address gets one code at a time, however often anyone asks", async () => {
+  const [known, unknown] = [address("often"), address("never")];
+  sql(`insert into public.approved_owners (email) values ('${known}')`);
+  const replies = await Promise.all(Array.from({ length: 12 }, (_, n) => askCode(n % 4 === 3 ? unknown : known)));
+  for (const reply of replies) assert.deepEqual([reply.status, reply.json], [200, { v: 1 }]);
+  await pause(2500);
+  await askCode(known);
+  // The service's own address for codes must not cancel the live one either.
+  await http("/auth/v1/otp", { body: { email: known, create_user: false } });
+  await pause(1500);
+  const messages = await mail(known);
+  assert.equal(messages.length, 1);
+  assert.equal((await mail(unknown)).length, 0);
+  const text = await (await fetch(`${MAIL}/api/v1/message/${messages[0].ID}`)).json();
+  const code = (text.Text + text.HTML).match(/\b\d{6}\b/)[0];
+  const reply = await http("/auth/v1/verify", { body: { type: "email", email: known, token: code } });
+  assert.equal(reply.status, 200, "The first code must still work: " + JSON.stringify(reply.json));
+  // Once it is used, another device can ask at once.
+  assert((await signIn(known)).token);
+});
+
+test("one sender is limited, whatever address it asks for or claims", async () => {
+  const spoof = () => ({ "X-Real-IP": `203.0.113.${Math.floor(Math.random() * 250)}`, "X-Forwarded-For": "198.51.100.7" });
+  const ask = (email) => http("/functions/v1/sign-in", { body: { v: 1, email }, headers: spoof() });
+  sql("delete from public.senders; update public.service set asks_an_hour = 3, links_an_hour = 2");
+  try {
+    for (let n = 0; n < 3; n++) assert.equal((await ask(address("nobody" + n))).status, 200);
+    const [known, unknown] = [await ask(anna.email), await ask(address("nobody"))];
+    refused(known, 429, "slow_down");
+    assert.deepEqual([known.status, known.json], [unknown.status, unknown.json]);
+    for (let n = 0; n < 2; n++) assert.equal((await start(spoof())).status, 200);
+    refused(await start(spoof()), 429, "slow_down");
+    // The false addresses changed nothing: the gateway's own value is used.
+    // Only a keyed hash is kept, and only for an hour.
+    assert.equal(sql("select count(distinct who) || ' ' || min(octet_length(who)) || ' ' || count(*) from public.senders"), "1 32 5");
+    sql("update public.senders set at = at - 3600");
+    assert.equal((await cleanup()).status, 200);
+    assert.equal(sql("select count(*) from public.senders"), "0");
+    assert.equal((await start()).status, 200);
+  } finally {
+    sql(`update public.service set ${WIDE}`);
+  }
+});
+
+test("links, stations and invitations stay within their limits", async () => {
+  sql("insert into public.links (device_hash, user_code, expires_at) select decode(lpad(to_hex(n), 64, '0'), 'hex'), 'full' || n, private.now_s() + 600 from generate_series(1, 200) n");
+  try {
+    refused(await start(), 429, "slow_down");
+  } finally {
+    sql("delete from public.links where user_code like 'full%'");
+  }
+  const many = address("many");
+  sql(`insert into public.approved_owners (email) values ('${many}')`);
+  const person = await signIn(many);
+  sql(`insert into public.stations (id, owner) select md5('${run}' || n), '${person.id}' from generate_series(1, 5) n`);
+  const { json } = await start();
+  const answer = { code: json.user_code.replace("-", ""), allow: true };
+  refused(await rpc("answer_link", answer, person.token), 403, "too_many");
+  sql(`delete from public.stations where id = md5('${run}1')`);
+  assert.equal((await rpc("answer_link", answer, person.token)).status, 204);
+
+  const guest = address("late");
+  const may = () => sql(`select public.may_sign_in('${guest}')`);
+  sql(`insert into public.invitations (station_id, email, expires_at) values ('${b.id}', '${guest}', private.now_s() + 60)`);
+  assert.equal(may(), "t");
+  sql(`update public.invitations set expires_at = private.now_s() - 1 where email = '${guest}'`);
+  assert.equal(may(), "f");
+  sql(`delete from public.invitations where email = '${guest}'`);
+});
+
+test("a clip on its way is not stored after the owner's change", async () => {
+  const box = await home(ben);
+  const [one, two, three, waiting] = [bird(), bird(), bird(), bird()];
+  await box.events([one, two, three, waiting]);
+  const begin = async (sighting) => assert.equal((await inner("box_clip_start", box, { sighting })).json, false);
+  for (const s of [one, two, three]) await begin(s.id);
+  await rpc("delete_clip", { station: box.id, sighting: one.id }, ben.token);
+  refused(await inner("box_clip_done", box, { sighting: one.id }), 404, "not_found");
+  await box.consent(false);
+  refused(await inner("box_clip_done", box, { sighting: two.id }), 403, "consent_needed");
+  await box.consent(true);
+  // "Delete all clips" also covers what is being uploaded or still waits.
+  assert.equal((await rpc("delete_clips", { station: box.id }, ben.token)).status, 204);
+  refused(await inner("box_clip_done", box, { sighting: three.id }), 404, "not_found");
+  refused(await box.clip(waiting.id), 404, "not_found");
+  assert.equal(sql(`select count(*) from public.clips where station_id = '${box.id}'`), "0");
+  await pause(1100);
+  await sing(box, now()); // a bird heard later is shared as before
+  // A restored backup remembers it as well.
+  sql(`update public.stations set clips_deleted_before = 0 where id = '${box.id}'`);
+  const items = [{ what: "clips", station_id: box.id, item: null, at: now() }];
+  await http("/rest/v1/rpc/reapply", { key: SECRET, body: { items } });
+  refused(await box.clip(waiting.id), 404, "not_found");
 });
 
 test("a box is linked once, by an approved person, and confirmed at home", async () => {
@@ -177,8 +277,12 @@ test("a box is linked once, by an approved person, and confirmed at home", async
 
   const nonce = newId();
   const hello = await http("/functions/v1/box/v1/box/hello", { key: null, body: { v: 1, station_id: box.id, nonce } });
-  const proof = createHmac("sha256", Buffer.from(digest(box.key), "hex")).update(["yc-cloud-1", box.id, nonce].join("\n")).digest("hex");
+  const proof = createHmac("sha256", Buffer.from(digest(box.key), "hex")).update(["yc-cloud-1", new URL(URL_).host, box.id, nonce].join("\n")).digest("hex");
   assert.deepEqual(hello.json, { v: 1, proof });
+  // The host in the proof never comes from the request.
+  const moved = await http("/functions/v1/box/v1/box/hello", { key: null, headers: { "X-Forwarded-Host": "evil.example.org" }, body: { v: 1, station_id: box.id, nonce } });
+  assert.deepEqual(moved.json, { v: 1, proof });
+  refused(await http("/functions/v1/box/v1/box/hello", { key: null, body: { v: 1, station_id: newId(), nonce } }), 401, "bad_key");
   // Erasing from the box ends everything, including the key.
   assert.equal((await box.send("DELETE", "/v1/box")).status, 204);
   refused(await box.events([bird()]), 401, "bad_key");
@@ -269,7 +373,7 @@ test("one home cannot read or change another", async () => {
     const column = sql(`select string_agg(column_name, ',') from information_schema.columns where table_schema = 'public' and table_name = '${table}'`).split(",");
     const filter = column.includes("station_id") ? `station_id=eq.${b.id}` : table === "stations" ? `id=eq.${b.id}` : `${column[0]}=not.is.null`;
     // A value of the right type, so that only the missing right can refuse it.
-    const change = column.includes("station_id") ? { station_id: a.id } : { [column[0]]: null };
+    const change = column.includes("station_id") ? { station_id: a.id } : { [column.at(-1)]: null };
     for (const [who, token] of [...people, ["a viewer", viewer.token]]) {
       const read = await http(`/rest/v1/${table}?${filter}`, { method: "GET", token });
       if (who !== "a viewer") assert(read.status >= 400 || read.json.length === 0, `${who} read ${table}`);
@@ -386,7 +490,8 @@ test("a clip that breaks any rule is refused", async () => {
   for (const id of [heard.id, second, third]) assert(!(await stored(box.id, id)), "A deleted file is still stored");
 
   // Deleting the station on the site ends sharing for the box.
-  const fourth = await sing(box);
+  await pause(1100);
+  const fourth = await sing(box, now()); // heard after all clips were deleted
   assert.equal((await rpc("delete_station", { station: box.id }, anna.token)).status, 204);
   refused(await box.events([bird()]), 410, "sharing_ended");
   assert.equal((await cleanup()).status, 200);

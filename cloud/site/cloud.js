@@ -144,7 +144,7 @@ function signIn() {
 function enterCode(email) {
   screen(
     el("h1", {}, "Check your email"),
-    el("p", {}, `If ${email} can use this site, a six-digit code is on its way. It works for ten minutes.`),
+    el("p", {}, `If ${email} can use this site, a six-digit code is on its way. It works for ten minutes. If you asked in the last ten minutes, use the code from then.`),
     form(
       async ({ code }) => {
         let response;

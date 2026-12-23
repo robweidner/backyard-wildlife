@@ -462,6 +462,24 @@ class ShareTests(unittest.TestCase):
             self.assertFalse(self.sightings.wants("share"))
         self.quiet_for(0.2)
 
+    def test_a_relayed_hello_from_another_address_gets_nothing(self):
+        self.on()
+        self.share.close()
+        real, old = self.cloud, FakeCloud()  # the old address, now a stranger's
+        self.addCleanup(old.close)
+
+        def relay(request, body):
+            if request.path == "/v1/box/hello":
+                return real.answer(request, body)
+            raise AssertionError("The station sent more than a hello")
+
+        old.answer = relay
+        self.cloud = old
+        self.share = self.make()
+        self.hear()
+        self.until(lambda: self.count("/v1/box/hello") >= 2)
+        self.assertEqual({p for _, p in self.paths()}, {"/v1/box/hello"})
+
     def test_a_station_the_service_does_not_know(self):
         for status, code in ((401, "bad_key"), (410, "sharing_ended")):
             with self.subTest(code):
@@ -810,11 +828,10 @@ class ShareTests(unittest.TestCase):
 
     def test_published_hello_value(self):
         sample = example("link-poll-reply")
-        self.share._state = {
-            "station_id": sample["station_id"],
-            "station_key": sample["station_key"],
-        }
-        proof = "b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd"
+        state = {k: sample[k] for k in ("station_id", "station_key")}
+        proof = example("hello-reply")["proof"]
+        self.share.close()
+        self.share = Share(self.sightings, self.root, "https://Sharing.example.org:443")
         with (
             patch.object(
                 share.secrets,
@@ -823,7 +840,7 @@ class ShareTests(unittest.TestCase):
             ),
             patch.object(self.share, "_call", return_value={"v": 1, "proof": proof}),
         ):
-            self.share._hello(0, self.share._state)
+            self.share._hello(0, state)
         self.assertIsNotNone(self.share._checked)
 
 

@@ -12,11 +12,15 @@ case "${1:-}" in
       exit 1
     fi
     env=cloud/supabase/functions/.env
-    if [ ! -f "$env" ]; then
-      umask 077
-      printf 'CLEANUP_TOKEN=%s\nSHARING_SITE=http://127.0.0.1:8790/link\n' \
-        "$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')" > "$env"
-    fi
+    umask 077
+    secret() { od -An -tx1 -N24 /dev/urandom | tr -d ' \n'; }
+    add() { grep -q "^$1=" "$env" 2>/dev/null || printf '%s=%s\n' "$1" "$2" >> "$env"; }
+    add CLEANUP_TOKEN "$(secret)"
+    add SHARING_SITE http://127.0.0.1:8790/link
+    add SERVICE_HOST 127.0.0.1:55421
+    add HASH_KEY "$(secret)"
+    # The local gateway writes over this header. A test sends a false one.
+    add SENDER_HEADER x-real-ip
     supabase start --workdir cloud --yes \
       -x realtime,imgproxy,studio,logflare,vector,supavisor,postgres-meta < /dev/null
     ;;

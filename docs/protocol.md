@@ -284,14 +284,22 @@ The cloud answers a successful `confirm`, `consent`, clip upload or `DELETE /v1/
 
 **Turning sharing off** stops sending at once. The station keeps its key only so that the owner can still use `share-erase` later. It must not use the key for anything else. No update or restart may turn sharing on again. If the cloud answers `update_needed` to an erase, the station keeps asking at the usual pace and continues after an update. Turning sharing on again needs a new link.
 
+**Limits on codes.** Anyone can ask the cloud for a link code or a sign-in code, so the cloud should limit each sender: 10 link codes and 20 sign-in codes an hour, unless its operator sets others. It answers `slow_down` beyond that.
+
+- It may use a sender's network address only if the hosting service itself writes it on every request. It must not trust an address the sender could have written. It keeps only a keyed hash, for one hour.
+- One email address gets one sign-in code at a time. While a code still works and is unused, asking again sends nothing and leaves that code valid.
+- Every answer to a request for a sign-in code must be the same for known and unknown addresses.
+
 ### Checking the cloud before sending
 
 At each start and every 24 hours, before it sends its key, the station must check that the service knows it. This protects a station whose service address has passed to a stranger.
 
 1. The station sends `POST /v1/box/hello` with its `station_id` and a new random nonce, and no key.
-2. The cloud replies with `proof = HMAC-SHA256(key = SHA-256 of the station key, message)`. The message is three lines: `yc-cloud-1`, the station ID, the nonce.
+2. The cloud replies with `proof = HMAC-SHA256(key = SHA-256 of the station key, message)`. The message is four lines joined by single newlines with none at the end: `yc-cloud-1`, the service host, the station ID, the nonce.
 3. If the proof is wrong, the station must not send its key or any data.
 4. For a station it does not know, the cloud answers `bad_key` or `sharing_ended`. The station accepts either one and stops sharing.
+
+The service host is the host name in lowercase. A colon and the port follow only if the address names a port other than 443. The station takes it from the service address built into its release. The cloud must take it only from its own configuration, never from a request. A stranger who holds an old address can pass the question on to the real service, but the answer then names another host and does not fit. For the same reason a cloud must stop answering for an old host before it gives that address up.
 
 <!-- example: hello -->
 ```json
@@ -304,10 +312,10 @@ At each start and every 24 hours, before it sends its key, the station must chec
 
 <!-- example: hello-reply -->
 ```json
-{ "v": 1, "proof": "b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd" }
+{ "v": 1, "proof": "9a1156b7b90550389424e99962490cd4439f7f4780ca0bd59d22a75cbf68721d" }
 ```
 
-Test values: with the station ID and key above and the nonce `ffeeddccbbaa99887766554433221100`, the proof is `b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd`. The key for this HMAC is the 32 raw bytes of the hash, `ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0`.
+Test values: with the host `sharing.example.org`, the station ID and key above and the nonce `ffeeddccbbaa99887766554433221100`, the proof is `9a1156b7b90550389424e99962490cd4439f7f4780ca0bd59d22a75cbf68721d`. The key for this HMAC is the 32 raw bytes of the hash, `ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0`.
 
 ### Sending sightings
 
@@ -417,8 +425,11 @@ Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256
 | Clips | 7 days from the time heard |
 | Sightings | 30 days |
 | Station and account | Until deleted |
+| Who asked for a sign-in or link code: a keyed hash of the network address, never the address itself | 1 hour |
+| That a sign-in code was sent, for people who may sign in | 10 minutes, or until the next cleanup |
 
 - The owner can delete one clip, all clips, one sighting, or the whole station.
+- Deleting all clips covers every sound heard up to that moment, also those still waiting on the station or being uploaded. The cloud answers `not_found` for them.
 - A deleted item must disappear from every reply at once. The stored file must be gone within one hour.
 - Turning clips off stops uploads at once. The page then says how to delete clips already shared: on the sharing site, or with `share-erase`. A home action that deletes only the shared clips is later work.
 - `share-erase` calls `DELETE /v1/box`, which deletes sightings, clips, viewers, invitations and the key.

@@ -134,11 +134,35 @@ export const secret = (): string =>
     .replaceAll("/", "_")
     .replaceAll("=", "");
 
-/** Shows the station that this service holds the hash of its key. */
-export async function helloProof(keyHash: Uint8Array<ArrayBuffer>, station: string, nonce: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", keyHash, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const message = ["yc-cloud-1", station, nonce].join("\n");
-  return hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+async function hmac(key: Uint8Array<ArrayBuffer>, message: string): Promise<string> {
+  const made = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", made, new TextEncoder().encode(message)));
+}
+
+/**
+ * Shows the station that this service holds the hash of its key. The host is this
+ * service's own, so a proof passed on by another address does not fit there.
+ */
+export const helloProof = (keyHash: Uint8Array<ArrayBuffer>, host: string, station: string, nonce: string): Promise<string> =>
+  hmac(keyHash, ["yc-cloud-1", host, station, nonce].join("\n"));
+
+/** One IPv4 address, or the /64 network of an IPv6 address. Null for anything else. */
+function network(value: string): string | null {
+  const four = (x: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(x) && x.split(".").every((n) => Number(n) < 256);
+  if (four(value)) return value;
+  const mapped = value.match(/^::ffff:([\d.]+)$/)?.[1];
+  if (mapped) return four(mapped) ? mapped : null;
+  if (!/^[0-9a-f:]{2,39}$/.test(value) || !URL.canParse(`http://[${value}]/`)) return null;
+  const [head, tail] = new URL(`http://[${value}]/`).hostname.slice(1, -1).split("::");
+  const [first, last] = [head, tail ?? ""].map((part) => (part ? part.split(":") : []));
+  const zeros = Array(8 - first.length - last.length).fill("0");
+  return [...first, ...zeros, ...last].slice(0, 4).join(":") + "/64";
+}
+
+/** A keyed hash of a sender's address, so that the address itself is never kept. */
+export async function senderHash(address: string | null, key: string): Promise<string | null> {
+  const from = network((address ?? "").trim().toLowerCase());
+  return from && (await hmac(new TextEncoder().encode(key), from));
 }
 
 /** Exact length, the one allowed header, and the hash the station promised. */

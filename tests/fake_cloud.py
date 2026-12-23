@@ -63,7 +63,7 @@ class FakeCloud:
         self.next_after = 1
         self.notice = None
         self.owners, self.on_mail = set(owners), on_mail
-        self.codes, self.sessions = {}, {}  # email: code, token: email
+        self.codes, self.sessions = {}, {}  # email: (code, sent at), token: email
         self.site = "null"  # the one page address that may read replies
         self.now = time.time
         cloud = self
@@ -81,7 +81,8 @@ class FakeCloud:
 
         self.handler = Handler
         self.resume(port)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.host = f"127.0.0.1:{self.server.server_port}"
+        self.url = "http://" + self.host
 
     def resume(self, port=None):
         """Listen again, at the same address after a close."""
@@ -155,14 +156,17 @@ class FakeCloud:
         if path == "/functions/v1/sign-in":
             email = value["email"]
             known = any(email in box["people"] for box in self.stations.values())
-            if known or email in self.owners:
-                self.codes[email] = f"{secrets.randbelow(10**6):06}"
-                self.on_mail(email, self.codes[email])
+            _, sent = self.codes.get(email, (None, 0))
+            # A new code would end one that still works.
+            if (known or email in self.owners) and sent <= self.now() - 600:
+                self.codes[email] = f"{secrets.randbelow(10**6):06}", self.now()
+                self.on_mail(email, self.codes[email][0])
             return {"v": 1}  # the same answer for everyone
         if path == "/auth/v1/verify":
             email = value["email"]
-            if not value["token"] or self.codes.pop(email, None) != value["token"]:
+            if not value["token"] or self.codes.get(email, "")[:1] != (value["token"],):
                 raise Reject(403, "not_allowed")
+            del self.codes[email]
             token = secrets.token_urlsafe(24)
             self.sessions[token] = email
             return {
@@ -222,6 +226,8 @@ class FakeCloud:
         elif name == "delete_clip":
             self.delete_clip(key, value["sighting"])
         elif name == "delete_clips":
+            heard = (s["at"] for s in box["sightings"].values())
+            box["deleted_before"] = max([int(self.now()), *heard])
             for clip in list(box["clips"]):
                 self.delete_clip(key, clip)
         elif name == "delete_sighting":
@@ -338,6 +344,7 @@ class FakeCloud:
                 "clips": {},
                 "deleted": set(),
                 "deleted_clips": set(),
+                "deleted_before": 0,
                 "owner": link.get("owner"),
                 "people": {},  # email: still only invited
                 "repeats": 0,
@@ -353,7 +360,9 @@ class FakeCloud:
             box = self.stations.get(value["station_id"])
             if box is None:
                 raise Reject(410, "sharing_ended")
-            message = f"yc-cloud-1\n{value['station_id']}\n{value['nonce']}"
+            message = "\n".join(
+                ("yc-cloud-1", self.host, value["station_id"], value["nonce"])
+            )
             proof = hmac.new(box["hash"], message.encode(), hashlib.sha256)
             return {"proof": proof.hexdigest()}
         box = self.box(request)
@@ -420,6 +429,8 @@ class FakeCloud:
             raise Reject(404, "not_found")
         if key not in box["sightings"]:
             raise Reject(409, "sighting_first")
+        if box["sightings"][key]["at"] <= box["deleted_before"]:
+            raise Reject(404, "not_found")
         if (
             len(body) != 192044
             or body[:44] != HEADER

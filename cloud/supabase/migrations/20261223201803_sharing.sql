@@ -29,7 +29,10 @@ create table public.service (
   events_gap_s integer not null default 60 check (events_gap_s between 0 and 3600),
   events_a_day integer not null default 1000,
   sightings_a_day integer not null default 5000,
-  clips_a_day integer not null default 60
+  clips_a_day integer not null default 60,
+  -- From one sender, when the hosting service says who sent a request.
+  asks_an_hour integer not null default 20,
+  links_an_hour integer not null default 10
 );
 insert into public.service default values;
 
@@ -63,7 +66,10 @@ create table public.stations (
   app text not null default '',
   model text not null default '',
   created_at bigint not null default private.now_s(),
-  confirmed_at bigint
+  confirmed_at bigint,
+  -- "Delete all clips" covers sounds up to this time, also those still on the
+  -- station or on their way.
+  clips_deleted_before bigint not null default 0
 );
 create index on public.stations (owner);
 
@@ -164,7 +170,27 @@ create table public.deletions (
   at bigint not null default private.now_s()
 );
 
+-- Requests of the last hour, to limit each sender. "who" is a keyed hash of a
+-- network address. The key is a function secret and never in the database.
+create table public.senders (
+  n bigint generated always as identity primary key,
+  what text not null check (what in ('code', 'link')),
+  who bytea not null check (octet_length(who) = 32),
+  at bigint not null default private.now_s()
+);
+create index on public.senders (what, who);
+create index on public.senders (at);
+
+-- When a sign-in code was last sent. Only for people who may sign in, and only
+-- while that code works.
+create table public.code_asks (
+  email text primary key,
+  at timestamptz not null default now()
+);
+
 alter table public.service enable row level security;
+alter table public.senders enable row level security;
+alter table public.code_asks enable row level security;
 alter table public.approved_owners enable row level security;
 alter table public.sensitive_species enable row level security;
 alter table public.stations enable row level security;
@@ -410,10 +436,16 @@ end $$;
 
 create function public.delete_clips(station text) returns void
 language plpgsql security definer set search_path = '' as $$
+declare cut bigint;
 begin
   perform private.must_own(station);
+  -- First, and it waits for an upload that is being finished. A station's clock
+  -- may be a little ahead, so a sound already listed counts too.
+  update public.stations s set clips_deleted_before = greatest(
+    s.clips_deleted_before, private.now_s(), (select max(g.at) from public.sightings g where g.station_id = s.id)
+  ) where s.id = station returning s.clips_deleted_before into cut;
   perform private.drop_clip(station, c.id) from public.clips c where c.station_id = station;
-  insert into public.deletions (what, station_id) values ('clips', station);
+  insert into public.deletions (what, station_id, at) values ('clips', station, cut);
 end $$;
 
 create function public.delete_sighting(station text, sighting text) returns void
@@ -463,11 +495,29 @@ end $$;
 -- Called only with the service's own key. The box function has already checked
 -- the shape of every field.
 
-create function public.box_link_start(device_hash bytea, user_code text) returns void
+-- Refuses a sender who has asked too often in the last hour.
+create function private.limit_sender(kind text, sender bytea, most integer) returns void
+language plpgsql set search_path = '' as $$
+begin
+  if sender is null then return; end if;
+  perform pg_advisory_xact_lock(hashtextextended(kind || encode(sender, 'hex'), 0));
+  if (select count(*) from public.senders s
+      where s.what = kind and s.who = sender and s.at > private.now_s() - 3600) >= most then
+    perform private.refuse(429, 'slow_down');
+  end if;
+  insert into public.senders (what, who) values (kind, sender);
+end $$;
+
+create function public.count_ask(sender bytea) returns void
+language sql set search_path = '' as
+$$ select private.limit_sender('code', sender, (select asks_an_hour from public.service)) $$;
+
+create function public.box_link_start(device_hash bytea, user_code text, sender bytea default null) returns void
 language plpgsql set search_path = '' as $$
 begin
   if (select ended from public.service) then perform private.refuse(410, 'sharing_ended'); end if;
   if (select paused from public.service) then perform private.refuse(503, 'unavailable'); end if;
+  perform private.limit_sender('link', sender, (select links_an_hour from public.service));
   delete from public.links where expires_at <= private.now_s();
   -- Anyone can ask for a code, so the number waiting is limited.
   if (select count(*) from public.links) >= 200 then perform private.refuse(429, 'slow_down'); end if;
@@ -626,6 +676,9 @@ begin
   -- Sound heard before the choice was made is not covered by it. Only this clip
   -- is refused, because "consent_needed" would make the box turn clips off.
   if heard < agreed.at then perform private.refuse(404, 'not_found'); end if;
+  if heard <= (select clips_deleted_before from public.stations where id = station) then
+    perform private.refuse(404, 'not_found');
+  end if;
   if heard <= private.now_s() - 7 * 86400 then perform private.refuse(404, 'not_found'); end if;
   return exists (select 1 from public.clips where station_id = station and id = sighting);
 end $$;
@@ -685,6 +738,31 @@ language sql stable set search_path = '' as $$
     or private.has_place(address)
 $$;
 
+-- May a code be sent now? Only one works at a time and a new one ends the old
+-- one, so nobody gets a second while the first still works and is unused.
+create function public.claim_code(address text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare
+  mine text := lower(address);
+  signed timestamptz;
+begin
+  if not public.may_sign_in(mine) then return false; end if;
+  select max(last_sign_in_at) into signed from auth.users where lower(email) = mine;
+  insert into public.code_asks as c (email, at) values (mine, now())
+  on conflict (email) do update set at = excluded.at
+  where c.at <= now() - interval '10 minutes' or c.at < signed;
+  if not found then return false; end if;
+  -- The sign-in service has the same limit of its own ("max_frequency"), but
+  -- does not see that the last code was used.
+  update auth.users set recovery_sent_at = null
+  where lower(email) = mine and recovery_sent_at <= last_sign_in_at;
+  return true;
+end $$;
+
+create function public.release_code(address text) returns void
+language sql set search_path = '' as
+$$ delete from public.code_asks where email = lower(address) $$;
+
 ---------------------------------------------------------------- cleanup
 
 -- Returns the database's time, so that the caller compares with the same clock.
@@ -698,6 +776,8 @@ begin
   delete from public.refused where at <= now_s - 48 * 3600;
   delete from public.invitations where expires_at <= now_s;
   delete from public.links where expires_at <= now_s;
+  delete from public.senders where at <= now_s - 3600;
+  delete from public.code_asks where at <= now() - interval '10 minutes';
   delete from public.stations where confirmed_at is null and created_at <= now_s - 86400;
   delete from public.station_keys k where k.ended_at <= now_s - 14 * 86400
     or (k.ended_at is null and not exists (select 1 from public.stations s where s.id = k.station_id));
@@ -723,6 +803,7 @@ begin
       when 'clip' then
         delete from public.clips where station_id = d.station_id and id = d.item;
       when 'clips' then
+        update public.stations set clips_deleted_before = greatest(clips_deleted_before, d.at) where id = d.station_id;
         delete from public.clips where station_id = d.station_id and stored_at <= d.at;
       when 'member' then
         delete from public.members where station_id = d.station_id and user_id = d.item::uuid and since <= d.at;
@@ -752,14 +833,15 @@ grant execute on function public.feed(text), public.my_stations(), public.accept
   public.people(text), public.invite(text, text), public.remove_person(text, text),
   public.delete_clip(text, text), public.delete_clips(text), public.delete_sighting(text, text),
   public.delete_station(text), public.answer_link(text, boolean) to authenticated;
-grant execute on function public.box_link_start(bytea, text), public.box_link_poll(bytea, text, bytea),
+grant execute on function public.box_link_start(bytea, text, bytea), public.box_link_poll(bytea, text, bytea),
   public.box_hash(text), public.box_confirm(text, bytea), public.box_events(text, bytea, jsonb),
   public.box_consent(text, bytea, boolean, text, bigint), public.box_clip_start(text, bytea, text),
   public.box_clip_done(text, bytea, text), public.box_erase(text, bytea), public.may_sign_in(text),
+  public.claim_code(text), public.release_code(text), public.count_ask(bytea),
   public.sweep(), public.reapply(jsonb) to service_role;
 grant execute on function private.enter(text, bytea, boolean), private.confirmed(text, bytea),
   private.clip_rules(text, text), private.drop_station(text), private.has_place(text),
-  private.address_of(uuid) to service_role;
+  private.address_of(uuid), private.limit_sender(text, bytea, integer) to service_role;
 
 ---------------------------------------------------------------- schedule
 

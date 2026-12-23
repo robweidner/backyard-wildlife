@@ -83,7 +83,9 @@ class ProtocolTests(unittest.TestCase):
         key = hashlib.sha256(EXAMPLES["link-poll-reply"]["station_key"].encode())
         self.assertIn(key.hexdigest(), PAGE)
         hello = EXAMPLES["hello"]
-        message = f"yc-cloud-1\n{hello['station_id']}\n{hello['nonce']}".encode()
+        message = "\n".join(
+            ("yc-cloud-1", "sharing.example.org", hello["station_id"], hello["nonce"])
+        ).encode()
         proof = hmac.new(key.digest(), message, hashlib.sha256).hexdigest()
         self.assertEqual(EXAMPLES["hello-reply"], {"v": 1, "proof": proof})
         self.assertEqual(hello["station_id"], EXAMPLES["link-poll-reply"]["station_id"])

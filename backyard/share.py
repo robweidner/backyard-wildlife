@@ -109,6 +109,9 @@ class Share:
             raise ValueError("Expected an https service address")
         self._secure = url.scheme == "https"
         self._address = (url.hostname, url.port)
+        # As it stands in the proof: lowercase, with a port only if it is unusual.
+        usual = url.port in (None, 443 if self._secure else 80)
+        self._host = url.hostname + ("" if usual else f":{url.port}")
         self._prefix = url.path.rstrip("/")
         self._sightings, self._path = sightings, folder / "share.json"
         self._every, self._idle, self._retry = every, idle, retry
@@ -507,7 +510,11 @@ class Share:
         return 0
 
     def _hello(self, turn, state):
-        """Check that the service knows this station before it sees the key."""
+        """Check that the service knows this station before it sees the key.
+
+        The proof names the host, so an address that passed to a stranger cannot
+        use a proof it fetched from the real service at another address.
+        """
         nonce = secrets.token_hex(16)
         reply = self._call(
             turn,
@@ -516,7 +523,9 @@ class Share:
             {"v": 1, "station_id": state["station_id"], "nonce": nonce},
         )
         key = hashlib.sha256(state["station_key"].encode()).digest()
-        message = f"yc-cloud-1\n{state['station_id']}\n{nonce}".encode()
+        message = "\n".join(
+            ("yc-cloud-1", self._host, state["station_id"], nonce)
+        ).encode()
         proof = hmac.new(key, message, hashlib.sha256).hexdigest()
         given = reply.get("proof")
         if not isinstance(given, str) or not hmac.compare_digest(

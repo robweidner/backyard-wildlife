@@ -21,7 +21,7 @@ import {
   sha256,
   unhex,
 } from "../_shared/protocol.ts";
-import { call, rpc } from "../_shared/service.ts";
+import { call, ownHost, rpc, sender } from "../_shared/service.ts";
 
 const SMALL = 2048;
 const LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
@@ -54,7 +54,11 @@ async function answer(request: Request): Promise<Response> {
     readEmpty(await json(request));
     const device_code = secret();
     const code = userCode();
-    await rpc("box_link_start", { device_hash: bytea(await sha256(device_code)), user_code: code });
+    await rpc("box_link_start", {
+      device_hash: bytea(await sha256(device_code)),
+      user_code: code,
+      sender: await sender(request),
+    });
     return Response.json({
       v: 1,
       device_code,
@@ -77,8 +81,9 @@ async function answer(request: Request): Promise<Response> {
   }
   if (what === "POST /v1/box/hello") {
     const { station_id, nonce } = readHello(await json(request));
+    const host = ownHost();
     const hash = await rpc<string>("box_hash", { station: station_id });
-    return Response.json({ v: 1, proof: await helloProof(unhex(hash), station_id, nonce) });
+    return Response.json({ v: 1, proof: await helloProof(unhex(hash), host, station_id, nonce) });
   }
 
   const clip = path.match(/^\/v1\/box\/clips\/([0-9a-f]{32})$/)?.[1];

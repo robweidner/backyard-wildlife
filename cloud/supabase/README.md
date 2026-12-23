@@ -28,5 +28,8 @@ cloud/tests/local.sh stop
 
 - Add owners with `insert into public.approved_owners (email) values ('…');`. Only they can link a box.
 - Set the function secrets `CLEANUP_TOKEN` (32 random characters or more) and `SHARING_SITE` (the address of the link page).
+- Set `SERVICE_HOST` to the host in the address stations use, in lowercase and without `https://`. Without it no station can check the service, so none sends anything.
+- Set `HASH_KEY` (32 random characters or more) and `SENDER_HEADER` to limit how often one sender can ask for sign-in and link codes. `SENDER_HEADER` must name a header that the hosting service itself writes over on every request. Send a false value to confirm that before you trust it. The right name for a hosted project has not been checked yet. Without `SENDER_HEADER` there is no limit per sender, only the limits for everyone together.
+- Keep `max_frequency` for emails as long as `otp_expiry` when you copy the sign-in settings.
 - Store `project_url` and the same `cleanup_token` in the database vault. Until then the scheduled cleanup does nothing, so nothing expires and deleted files stay in storage.
 - `public.service` holds the pause switches, the limits and the notice shown to stations.
