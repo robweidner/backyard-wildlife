@@ -10,9 +10,11 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import settings
 from .server import WEB, Display, static_files
 
 STATE = Path.home() / ".local/state/backyard-wildlife"
+NAME = "My backyard"
 
 
 @contextmanager
@@ -125,7 +127,7 @@ def make_sightings(args, names, folder):
         return Sightings(
             folder,
             names,
-            args.name,
+            args.name or NAME,
             app=(WEB.parent / "VERSION").read_text().strip(),
             model="simulated" if args.simulate else MODEL,
             paused=(folder / "PAUSE").exists,
@@ -203,7 +205,8 @@ def main():
     mode.add_argument(
         "--listen",
         action="store_true",
-        help="Start local capture after household consent",
+        help="Start local capture after household consent. Options left out come "
+        "from the saved settings",
     )
     mode.add_argument(
         "--fetch-models",
@@ -217,10 +220,12 @@ def main():
     )
     parser.add_argument(
         "--weather",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Get local conditions from Open-Meteo with coordinates rounded to 0.1 degrees (non-commercial use)",
     )
-    parser.add_argument("--name", default="My backyard")
+    parser.add_argument(
+        "--name", help='What screens call this station (default "My backyard")'
+    )
     parser.add_argument("--latitude", type=float)
     parser.add_argument("--longitude", type=float)
     parser.add_argument(
@@ -231,12 +236,12 @@ def main():
     )
     parser.add_argument(
         "--bats",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Use native 96 kHz input for possible bat passes",
     )
     parser.add_argument(
         "--overlap",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Check shorter moments inside each window for more birds",
     )
     parser.add_argument(
@@ -253,12 +258,12 @@ def main():
     )
     parser.add_argument(
         "--clips",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Keep a limited number of matched bird and dog clips in memory",
     )
     parser.add_argument(
         "--home",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Open a page for paired phones and tablets on this network. "
         "They see the --name of the station",
     )
@@ -286,6 +291,14 @@ def main():
     names = json.loads((WEB / "names.json").read_text())
     if args.check:
         return check(names)
+    if args.listen:
+        # Typing every option is a decision made there and then. Saved settings
+        # can start by themselves, so they need the household's saved consent.
+        saved = settings.fill(args, STATE)
+        known = vars(args) | {"consent": saved.get("consent")}
+        if saved and (reason := settings.missing(known)):
+            raise ValueError(f"The microphone stays off. {reason}")
+        settings.use_zone(saved)
     if args.simulate:
         args.clips = args.weather = False
     pretend = args.demo or args.simulate
@@ -299,10 +312,12 @@ def main():
         parser.error(
             "Supply approximate --latitude and --longitude for local birds and sunlight"
         )
+    for choice in settings.CHOICES:
+        setattr(args, choice, bool(getattr(args, choice)))
     if args.photos and not args.photos.is_dir():
         parser.error("Choose an existing photo directory")
     config = {
-        "name": args.name[:50],
+        "name": (args.name or NAME)[:50],
         "latitude": args.latitude,
         "longitude": args.longitude,
         "demo": pretend,
@@ -324,9 +339,7 @@ def main():
             sightings = make_sightings(args, names, folder)
             station = Simulated(args, names, folder, sightings, args.fast)
         else:
-            if not args.device or not re.fullmatch(
-                r"(?:plug)?hw:CARD=[A-Za-z0-9_]+,DEV=[0-9]+", args.device
-            ):
+            if not args.device or not re.fullmatch(settings.DEVICE, args.device):
                 parser.error("Choose a named ALSA --device")
             if (STATE / "PAUSE").exists():
                 raise ValueError("Station is paused")

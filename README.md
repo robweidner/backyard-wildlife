@@ -74,6 +74,30 @@ Wait a few seconds for the first fresh microphone reading. Closing the browser l
 | `--weather` | Show the temperature and sky conditions. Tap the temperature for wind, humidity and the time of the reading. |
 | `--photos DIR` | Use your own local `sunset.jpg`. Optional matching `dawn.png`, `noon.png`, `dusk.png` and `night.png` blend as the sun moves. Keep each image under 20 MB outside the repo. Without images a landscape follows the sun. |
 
+Add `--no-` in front of a choice, for example `--no-clips`, to turn off one that is saved.
+
+### Keep your settings
+
+The station can read its settings from `~/.local/state/backyard-wildlife/settings.json`, so `python -m backyard --listen` is enough. Anything you type still wins for that run.
+
+```json
+{
+  "v": 1,
+  "name": "Garden",
+  "latitude": 40.0,
+  "longitude": -75.0,
+  "zone": "America/New_York",
+  "device": "plughw:CARD=Device,DEV=0",
+  "consent": { "at": 1782475200, "text": "written-by-hand" },
+  "overlap": true
+}
+```
+
+- **`consent` is needed whenever this file exists.** `at` is when the household agreed, in seconds since 1970 (`date +%s` prints the time now). `text` is a short label for what they agreed to. Without it the microphone stays off, even if everything else is there or typed.
+- `overlap`, `clips`, `bats`, `weather` and `home` are off unless they are `true`. `home` lets [paired phones and tablets](#watch-on-a-phone-or-tablet-unreleased) on your network watch. Agreeing to listening does not turn it on. `photos` is the full path of a folder.
+- The location is rounded to 0.1 degrees.
+- Make the file private with `chmod 600`. The station refuses a file that others can read, a link, or a damaged file. It then says what is wrong and leaves the microphone off.
+
 ### Local weather
 
 Add `--weather` to the `--listen` command to enable estimates from [Open-Meteo](https://open-meteo.com/). The free service is for [non-commercial use](https://open-meteo.com/en/terms). Data are available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The display rounds values and converts units. Tap the temperature to switch between °F and °C.
