@@ -26,6 +26,7 @@ HEAD = 8192  # the request line and every header together
 BODY = 2048
 PLAYBACK = 8  # a three-second clip, with time to load and fade from the room
 PAUSES = 24  # how much of any minute home screens can pause matching
+SHARE = 16  # how much of that one device can use, so a sound is left for others
 tick = time.monotonic
 NETWORKS = [
     ipaddress.ip_network(n)
@@ -109,7 +110,7 @@ class Door(ThreadingHTTPServer):
         self.name = f"yardchorus-{self.passes.name}.local"
         self.names = {self.name, socket.gethostname().lower() + ".local"}
         self.busy = {}  # socket: [opened, still waiting for the request, sender]
-        self.pauses = []  # when matching was paused, as [start, end]
+        self.pauses = []  # when matching was paused, as (start, end, device)
         self.gate = threading.Lock()
         sightings.keep_clips("home", self.passes.choice("home_clips"))
         super().__init__(address, Handler)
@@ -161,25 +162,29 @@ class Door(ThreadingHTTPServer):
                     self._cut(request)
                     self.busy.pop(request, None)
 
-    def pause(self):
+    def pause(self, device):
         """Pause matching while a sound plays, for a part of each minute at most."""
         with self.gate:
             now = tick()
             self.pauses = [p for p in self.pauses if p[1] > now - 60]
 
-            def used(start):
-                """Paused seconds in the minute that ends with a sound from start."""
+            def fits(start):
+                """Would a sound from start keep its minute within both limits?"""
                 end = start + PLAYBACK
-                last = max([start, *(b for _, b in self.pauses)])
-                before = (min(b, end) - max(a, end - 60) for a, b in self.pauses)
-                return sum(max(0, s) for s in before) + max(0, end - last)
+                last = max([start, *(p[1] for p in self.pauses)])
+                everyone = mine = max(0, end - last)
+                for a, b, who in self.pauses:
+                    part = max(0, min(b, end) - max(a, end - 60))
+                    everyone += part
+                    mine += part if who == device else 0
+                return everyone <= PAUSES and mine <= SHARE
 
-            wait = next(s for s in range(61) if used(now + s) <= PAUSES)
+            wait = next(s for s in range(61) if fits(now + s))
             if wait:
                 raise Refusal(429, "slow_down", wait)
-            last = max([now, *(b for _, b in self.pauses)])
+            last = max([now, *(p[1] for p in self.pauses)])
             if last < now + PLAYBACK:
-                self.pauses.append([last, now + PLAYBACK])
+                self.pauses.append((last, now + PLAYBACK, device))
         self.sightings.guard(PLAYBACK)
 
     def handle_error(self, request, client_address):
@@ -378,14 +383,14 @@ class Handler(BaseHTTPRequestHandler):
                     sighting["clip"] = "none"
             return self.reply(feed)
         if match := re.fullmatch(r"/v1/clips/([0-9a-f]{32})", self.path):
-            self.device()
+            device = self.device()
             if not server.passes.choice("home_clips"):
                 raise Refusal(403, "not_allowed")
             clip = server.sightings.clip(match[1])
             if clip is None:
                 raise Refusal(404, "not_found")
             if server.passes.choice("near_screen"):
-                server.pause()
+                server.pause(device["device"])
             return self.respond(200, clip, "audio/wav")
         if self.path == "/v1/settings":
             self.device("owner")

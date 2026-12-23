@@ -145,7 +145,8 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 - The station must accept a right proof that comes with an owner pass, whatever other devices have sent. A device with an owner pass keeps its nonces even when others ask for many.
 - These limits do not protect the card code. It has 80 random bits, so guessing it over a network is not practical at any speed the station can answer. That holds only while the code is made with a secure random source and never chosen by a person.
 - At most 20 devices can be paired.
-- One device cannot hold every connection. A request line and its headers may have 8 KB together.
+- One address can hold at most 8 of the 24 connections. Three or more addresses can still fill them all, and one computer can take several addresses. New connections are then refused for as long as that goes on. A request that is slow ends after 10 seconds, and listening does not depend on this server. This draft accepts that.
+- A request line and its headers may have 8 KB together.
 
 ### Requests
 
@@ -183,7 +184,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `remove-device` | Device number from the settings | Ends that pass |
 | `remove-all` | empty | Ends every pass, including this one |
 | `home-clips` | `on` or `off` | Lets paired devices play clips at home |
-| `near-screen` | `on` or `off` | Pauses matching while a home clip plays. For a screen the microphone can hear. Clips pause matching for at most 24 seconds of any minute. After that the station answers `slow_down` for clips. |
+| `near-screen` | `on` or `off` | Pauses matching while a home clip plays. For a screen the microphone can hear. Clips pause matching for at most 24 seconds of any minute, and for at most 16 of them for one device. After that the station answers `slow_down` for clips. |
 | `share` | `on` or `off` | Starts or stops cloud sharing. `on` returns the link code below. |
 | `share-confirm` | The `station_id` | Accepts the account that linked the station |
 | `share-clips` | The version of the consent text shown, or `off` | Lets the station upload clips |

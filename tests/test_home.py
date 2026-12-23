@@ -276,6 +276,52 @@ class HomeTests(unittest.TestCase):
             )
             self.assertLessEqual(paused, home.PAUSES)
 
+    def test_one_viewer_leaves_sounds_for_the_others(self):
+        owner = self.owner()
+        self.act("home-clips", "on", owner)
+        self.act("near-screen", "on", owner)
+        greedy, other = self.viewer(owner), self.viewer(owner)
+        guard, tick = [], [1000.0]
+        self.sightings.guard = lambda seconds: guard.append(tick[0])
+        with patch.object(home, "tick", lambda: tick[0]):
+            for minute in range(5):
+                for _ in range(50):
+                    self.ask("GET", "/v1/clips/" + ID, cookie=greedy)
+                    tick[0] += 1
+                paused = {
+                    t
+                    for a in guard
+                    for t in range(int(a), int(a) + home.PLAYBACK)
+                    if t >= tick[0] - 50
+                }
+                self.assertLessEqual(len(paused), home.SHARE)
+                reply = self.ask("GET", "/v1/clips/" + ID, cookie=other)
+                self.assertEqual(reply[0], 200, minute)
+                guard.pop()
+                tick[0] += 10
+        self.assertLessEqual(home.SHARE + home.PLAYBACK, home.PAUSES)
+
+    def test_all_devices_together_have_a_limit(self):
+        door = self.box._door
+        held = []
+        try:
+            with patch.object(home, "EACH", 1000):  # as if from many addresses
+                for _ in range(home.CONNECTIONS + 6):
+                    held.append(
+                        socket.create_connection(("127.0.0.1", self.box.port), 5)
+                    )
+                time.sleep(0.2)
+                with door.gate:
+                    self.assertEqual(len(door.busy), home.CONNECTIONS)
+                    for entry in door.busy.values():
+                        entry[1] = False
+                with self.assertRaises(OSError):
+                    self.ask("GET", "/v1/status")
+                self.assertEqual(len(door.busy), home.CONNECTIONS)
+        finally:
+            for s in held:
+                s.close()
+
     def test_one_device_cannot_take_every_place(self):
         owner = self.owner()
         door = self.box._door
