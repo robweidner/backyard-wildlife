@@ -162,10 +162,10 @@ def check(names):
     for photo in photos:
         if files["/guide/" + photo].read_bytes()[:2] != b"\xff\xd8":
             raise ValueError("Invalid guide photo")
-    from . import audio, listener, models, overlap, sightings, simulate, weather
+    from . import audio, home, listener, models, overlap, sightings, simulate, weather
 
     assert audio.WINDOW == 288000 and listener and models and overlap and weather
-    assert len(sightings.HEADER) == 44 and simulate
+    assert len(sightings.HEADER) == 44 and simulate and home.page_files()
     demo = Demo(names)
     if len(demo.snapshot("/matches", 1000)["events"]) != 4:
         raise ValueError("Demo unavailable")

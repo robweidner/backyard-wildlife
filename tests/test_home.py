@@ -1,0 +1,568 @@
+import http.client
+import io
+import json
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from backyard import home
+from backyard.passes import proof
+from backyard.sightings import HEADER
+
+ROOT = Path(__file__).resolve().parent.parent
+ID = "778f369fe3f5858820b87eecc0edb92e"
+CLIP = HEADER + bytes(192000)
+
+
+def example(name):
+    text = (ROOT / "docs/protocol.md").read_text()
+    return json.loads(
+        text.split(f"<!-- example: {name} -->\n```json\n")[1].split("```")[0]
+    )
+
+
+class FakeSightings:
+    def __init__(self):
+        self.kept, self.guarded = {}, []
+
+    def feed(self, now):
+        return example("feed") | {"now": now}
+
+    def clip(self, id):
+        return CLIP if id == ID else None
+
+    def keep_clips(self, reason, on):
+        self.kept[reason] = on
+
+    def guard(self, seconds):
+        self.guarded.append(seconds)
+
+
+class FakeShare:
+    def __init__(self):
+        self.calls = []
+
+    def status(self):
+        return example("settings")["sharing"] | {"station_key": "SECRET-KEY"}
+
+    def turn_on(self):
+        self.calls.append("on")
+        return example("link-start-reply")
+
+    def confirm(self, station_id):
+        if station_id != "a" * 32:
+            raise ValueError("SECRET-KEY")
+        self.calls.append(("confirm", station_id))
+
+    def set_clips(self, version):
+        self.calls.append(("clips", version))
+
+    def turn_off(self, erase=False):
+        self.calls.append(("off", erase))
+
+
+class HomeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.output = io.StringIO()
+        for redirect in (redirect_stdout, redirect_stderr):
+            context = redirect(self.output)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.sightings, self.share = FakeSightings(), FakeShare()
+        self.start()
+        self.card = self.box.new_card.replace("-", "")
+
+    def start(self, share=True):
+        self.box = home.start(
+            self.sightings,
+            self.root,
+            self.share if share else None,
+            0,
+            host="127.0.0.1",
+        )
+        self.addCleanup(self.box.close)
+        self.host = f"127.0.0.1:{self.box.port}"
+
+    def ask(self, method, path, body=None, cookie=None, **headers):
+        """Headers use _ for -. A value of None leaves that header out."""
+        given = {"Host": self.host}
+        if method != "GET":
+            given["Origin"] = "http://" + self.host
+        if body is not None:
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            given["Content-Type"] = "application/json"
+        if cookie:
+            given["Cookie"] = "yc_pass=" + cookie
+        given |= {k.replace("_", "-"): v for k, v in headers.items()}
+        conn = http.client.HTTPConnection("127.0.0.1", self.box.port, timeout=5)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            if method != "GET" or body:
+                conn.putheader("Content-Length", str(len(body or b"")))
+            for name, value in given.items():
+                for one in value if isinstance(value, list) else [value]:
+                    if one is not None:
+                        conn.putheader(name, one)
+            conn.endheaders(body)
+            reply = conn.getresponse()
+            data = reply.read()
+            self.all = (
+                getattr(self, "all", b"") + str(reply.headers).encode() + data[:5000]
+            )
+            self.headers = reply.headers
+            if reply.headers.get_content_type() == "application/json" and data:
+                data = json.loads(data)
+            return reply.status, data
+        finally:
+            conn.close()
+
+    def code(self, reply):
+        return reply[0], reply[1]["error"]["code"]
+
+    def pass_from_reply(self):
+        cookie = self.headers["Set-Cookie"]
+        for part in ("HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=7776000"):
+            self.assertIn(part, cookie)
+        return cookie.split(";")[0].removeprefix("yc_pass=")
+
+    def act(self, action, arg="", cookie=None, card=None, **changed):
+        nonce = self.ask("POST", "/v1/challenge")[1]["nonce"]
+        body = {
+            "v": 1,
+            "action": action,
+            "arg": arg,
+            "nonce": nonce,
+            "proof": proof(card or self.card, action, nonce, arg),
+        }
+        return self.ask("POST", "/v1/owner", body | changed, cookie)
+
+    def owner(self):
+        self.assertEqual(self.act("pair-owner", "Kitchen tablet")[0], 204)
+        return self.pass_from_reply()
+
+    def viewer(self, owner):
+        status, reply = self.act("add-viewer", cookie=owner)
+        self.assertEqual((status, reply["v"], reply["expires_s"]), (200, 1, 600))
+        self.assertEqual(
+            self.ask("POST", "/v1/pair", example("pair") | {"code": reply["code"]})[0],
+            204,
+        )
+        return self.pass_from_reply()
+
+    def test_a_new_box_offers_only_setup(self):
+        self.assertEqual(
+            self.ask("GET", "/v1/status"), (200, {"v": 1, "pairing": "setup"})
+        )
+        for path in ("/v1/feed", "/v1/settings", "/v1/clips/" + ID):
+            self.assertEqual(self.code(self.ask("GET", path)), (401, "not_paired"))
+        self.assertEqual(
+            self.code(self.ask("POST", "/v1/pair", example("pair"))), (401, "bad_proof")
+        )
+        # The published card code is not this box's card code.
+        self.assertEqual(
+            self.code(self.ask("POST", "/v1/owner", example("owner-action"))),
+            (401, "bad_proof"),
+        )
+        wrong = self.act("pair-owner", "Stranger", card="YC7K3M9QT2RV8XHD")
+        self.assertEqual(self.code(wrong), (401, "bad_proof"))
+        self.owner()
+        self.assertEqual(
+            self.ask("GET", "/v1/status")[1], {"v": 1, "pairing": "paired"}
+        )
+
+    def test_feed_and_home_clips(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        status, feed = self.ask("GET", "/v1/feed", cookie=viewer)
+        self.assertEqual((status, feed.keys()), (200, example("feed").keys()))
+        self.assertFalse(feed["clips_enabled"])
+        self.assertEqual({s["clip"] for s in feed["sightings"]}, {"none"})
+        path = "/v1/clips/" + ID
+        self.assertEqual(
+            self.code(self.ask("GET", path, cookie=viewer)), (403, "not_allowed")
+        )
+        self.assertEqual(self.sightings.kept, {"home": False})
+        self.assertEqual(self.act("home-clips", "on", owner)[0], 204)
+        self.assertEqual(self.sightings.kept, {"home": True})
+        feed = self.ask("GET", "/v1/feed", cookie=viewer)[1]
+        self.assertEqual(
+            (feed["clips_enabled"], feed["sightings"][0]["clip"]), (True, "ready")
+        )
+        self.assertEqual(self.ask("GET", path, cookie=viewer), (200, CLIP))
+        self.assertEqual(self.headers["Content-Type"], "audio/wav")
+        self.assertEqual(self.sightings.guarded, [])
+        self.act("near-screen", "on", owner)
+        self.ask("GET", path, cookie=viewer)
+        self.assertEqual(self.sightings.guarded, [home.PLAYBACK])
+        self.assertEqual(
+            self.code(self.ask("GET", "/v1/clips/" + "0" * 32, cookie=viewer)),
+            (404, "not_found"),
+        )
+        self.act("home-clips", "off", owner)
+        self.assertEqual(self.sightings.kept, {"home": False})
+
+    def test_a_pass_alone_or_a_viewer_can_change_nothing(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        actions = {
+            "add-viewer": "", "remove-device": "1", "remove-all": "", "home-clips": "on",
+            "near-screen": "on", "share": "on", "share-confirm": "a" * 32,
+            "share-clips": "2026-12-draft-1", "share-erase": "",
+        }  # fmt: skip
+        for action, arg in actions.items():
+            with self.subTest(action):
+                self.assertEqual(
+                    self.code(self.act(action, arg, viewer)), (403, "not_allowed")
+                )
+                self.assertEqual(self.code(self.act(action, arg)), (401, "not_paired"))
+                self.assertEqual(
+                    self.code(self.act(action, arg, owner, proof="0" * 64)),
+                    (401, "bad_proof"),
+                )
+        self.assertEqual(
+            self.code(self.ask("GET", "/v1/settings", cookie=viewer)),
+            (403, "not_allowed"),
+        )
+        self.assertEqual(self.share.calls, [])
+        self.assertEqual(
+            len(self.ask("GET", "/v1/settings", cookie=owner)[1]["devices"]), 2
+        )
+
+    def test_a_copied_proof_is_useless(self):
+        owner = self.owner()
+        nonce = self.ask("POST", "/v1/challenge")[1]["nonce"]
+        body = {"v": 1, "action": "home-clips", "arg": "off", "nonce": nonce}
+        body["proof"] = proof(self.card, "home-clips", nonce, "off")
+        self.assertEqual(self.ask("POST", "/v1/owner", body, owner)[0], 204)
+        for changed in ({}, {"arg": "on"}, {"action": "near-screen"}):
+            self.assertEqual(
+                self.code(self.ask("POST", "/v1/owner", body | changed, owner)),
+                (401, "bad_proof"),
+            )
+
+    def test_settings_match_the_protocol(self):
+        owner = self.owner()
+        settings = self.ask("GET", "/v1/settings", cookie=owner)[1]
+        sample = example("settings")
+        self.assertEqual(settings.keys(), sample.keys())
+        self.assertEqual(settings["devices"][0].keys(), sample["devices"][0].keys())
+        self.assertEqual(settings["sharing"], sample["sharing"])
+
+    def test_sharing_actions(self):
+        owner = self.owner()
+        status, reply = self.act("share", "on", owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            reply,
+            {
+                "v": 1,
+                "user_code": "BCDF-GHJK",
+                "verify_url": "https://sharing.example.org/link",
+                "expires_s": 600,
+            },
+        )
+        self.assertEqual(self.act("share-confirm", "a" * 32, owner)[0], 204)
+        self.assertEqual(
+            self.code(self.act("share-confirm", "b" * 32, owner)), (403, "not_allowed")
+        )
+        for action, arg in (
+            ("share-clips", "2026-12-draft-1"),
+            ("share-clips", "off"),
+            ("share", "off"),
+            ("share-erase", ""),
+        ):
+            self.assertEqual(self.act(action, arg, owner)[0], 204)
+        self.assertEqual(
+            self.share.calls,
+            [
+                "on",
+                ("confirm", "a" * 32),
+                ("clips", "2026-12-draft-1"),
+                ("clips", None),
+                ("off", False),
+                ("off", True),
+            ],
+        )
+        with patch.object(self.share, "turn_on", side_effect=OSError("SECRET-KEY")):
+            self.assertEqual(
+                self.code(self.act("share", "on", owner)), (503, "unavailable")
+            )
+
+    def test_without_sharing(self):
+        self.box.close()
+        self.start(share=False)
+        owner = self.owner()
+        self.assertEqual(
+            self.code(self.act("share", "on", owner)), (403, "not_allowed")
+        )
+        self.assertEqual(
+            self.ask("GET", "/v1/settings", cookie=owner)[1]["sharing"]["state"], "off"
+        )
+
+    def test_removing_devices(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        self.assertEqual(self.act("remove-device", "2", owner)[0], 204)
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=viewer)[0], 401)
+        self.assertEqual(
+            self.code(self.act("remove-device", "2", owner)), (404, "not_found")
+        )
+        viewer = self.viewer(owner)
+        self.assertEqual(self.ask("DELETE", "/v1/pass", cookie=viewer)[0], 204)
+        self.assertIn("Max-Age=0", self.headers["Set-Cookie"])
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=viewer)[0], 401)
+        self.assertEqual(self.act("remove-all", "", owner)[0], 204)
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 401)
+        self.assertEqual(self.ask("GET", "/v1/status")[1]["pairing"], "setup")
+
+    def test_passes_and_choices_survive_a_restart(self):
+        owner = self.owner()
+        self.act("home-clips", "on", owner)
+        self.box.close()
+        self.sightings = FakeSightings()
+        self.start()
+        self.assertIsNone(self.box.new_card)
+        self.assertEqual(self.sightings.kept, {"home": True})
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 200)
+
+    def test_host_and_origin(self):
+        owner = self.owner()
+        port = self.box.port
+        good = [self.host, f"{self.box.name}:{port}", f"{self.box.name.upper()}:{port}"]
+        self.assertRegex(self.box.name, r"^yardchorus-[0-9a-z]{4}\.local$")
+        for host in good:
+            self.assertEqual(
+                self.ask("GET", "/v1/feed", cookie=owner, Host=host)[0], 200
+            )
+        bad = [
+            None,
+            "",
+            "127.0.0.1",
+            "evil.example",
+            f"evil.example:{port}",
+            f"127.0.0.2:{port}",
+            [self.host] * 2,
+            [self.host, "evil.example"],
+        ]
+        for host in bad:
+            for path in ("/", "/v1/status", "/v1/feed"):
+                with self.subTest(host=host, path=path):
+                    reply = self.ask("GET", path, cookie=owner, Host=host)
+                    self.assertEqual(self.code(reply), (403, "not_allowed"))
+        for origin in (
+            None,
+            "null",
+            "http://evil.example",
+            "https://" + self.host,
+            "http://127.0.0.1",
+            ["http://" + self.host] * 2,
+        ):
+            for method, path in (
+                ("POST", "/v1/challenge"),
+                ("DELETE", "/v1/pass"),
+                ("POST", "/v1/pair"),
+            ):
+                with self.subTest(origin=origin, path=path):
+                    reply = self.ask(method, path, cookie=owner, Origin=origin)
+                    self.assertEqual(self.code(reply), (403, "not_allowed"))
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 200)
+        self.assertNotIn(b"access-control", self.all.lower())
+
+    def test_only_private_senders(self):
+        verify = self.box._door.verify_request
+        for good in (
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.9.9",
+            "192.168.7.20",
+            "169.254.3.4",
+        ):
+            self.assertTrue(verify(None, (good, 1)), good)
+        for bad in (
+            "8.8.8.8",
+            "172.32.0.1",
+            "192.169.0.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+        ):
+            self.assertFalse(verify(None, (bad, 1)), bad)
+        with (
+            patch.object(home, "NETWORKS", home.NETWORKS[:4]),
+            self.assertRaises(OSError),
+        ):
+            self.ask("GET", "/v1/status")
+
+    def test_works_without_fetch_metadata_and_never_uses_it(self):
+        owner = self.owner()  # no request here sends Sec-Fetch-Site
+        self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 200)
+
+    def test_bad_requests(self):
+        owner = self.owner()
+        pair = example("pair")
+        cases = [
+            (pair | {"extra": 1}, "unknown_field"),
+            (pair | {"v": 2}, "bad_request"),
+            (pair | {"v": True}, "bad_request"),
+            (pair | {"code": 40718236}, "bad_request"),
+            (pair | {"code": "4071823６"}, "bad_request"),
+            ({"v": 1}, "bad_request"),
+            (b"[]", "bad_request"),
+            (b"\xff", "bad_request"),
+            (b"[" * 1500, "bad_request"),
+            (b'{"v":1,"code":"1","code":"40718236","label":"x"}', "bad_request"),
+        ]
+        for body, code in cases:
+            with self.subTest(body):
+                self.assertEqual(
+                    self.code(self.ask("POST", "/v1/pair", body)), (400, code)
+                )
+        self.assertEqual(
+            self.code(self.ask("POST", "/v1/pair", pair, Content_Type="text/plain")),
+            (400, "bad_request"),
+        )
+        self.assertEqual(
+            self.code(self.ask("POST", "/v1/pair", b"x" * 3000)), (413, "too_large")
+        )
+        for action, arg in (
+            ("home-clips", "yes"),
+            ("add-viewer", "x"),
+            ("remove-device", "0"),
+            ("reboot", ""),
+            ("share-clips", "a b"),
+        ):
+            with self.subTest(action):
+                self.assertEqual(
+                    self.code(self.act(action, arg, owner)), (400, "bad_request")
+                )
+        self.assertEqual(self.code(self.act("pair-owner", "")), (400, "bad_request"))
+        self.assertEqual(self.ask("PUT", "/<script>")[0], 400)
+        self.assertNotIn(b"<script>", self.all)
+        for path in (
+            "/v1/clips/../feed",
+            "/../VERSION",
+            "/guide/../index.html",
+            "/v1/feed?x",
+            "/names.json",
+            "/screen.js",
+        ):
+            self.assertEqual(
+                self.code(self.ask("GET", path, cookie=owner)), (404, "not_found")
+            )
+        self.assertEqual(
+            self.ask("GET", "/v1/feed", Cookie=f"yc_pass={owner}; yc_pass={owner}")[0],
+            401,
+        )
+
+    def test_page_files(self):
+        self.assertEqual(self.ask("GET", "/guide.js")[0], 200)
+        self.assertEqual(self.ask("GET", "/guide/Credits.txt")[0], 200)
+        self.assertEqual(
+            self.ask("GET", "/guide/cardinalis-cardinalis.jpg")[1][:2], b"\xff\xd8"
+        )
+        policy = self.headers["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", policy)
+        self.assertNotIn("http", policy)
+        with tempfile.TemporaryDirectory() as folder:
+            web = Path(folder)
+            (web / "view").mkdir()
+            (web / "guide").mkdir()
+            (web / "view/index.html").write_text("page")
+            (web / "view/private.txt").write_text("private")
+            (web / "view/view.js").symlink_to(web / "view/private.txt")
+            with patch.object(home, "WEB", web):
+                self.assertEqual(list(home.page_files()), ["/"])
+
+    def test_slow_connections_do_not_delay_a_feed(self):
+        owner = self.owner()
+        slow = []
+        try:
+            for i in range(20):
+                s = socket.create_connection(("127.0.0.1", self.box.port), timeout=5)
+                part = (
+                    b"GET /v1/feed HT"
+                    if i % 2
+                    else b"POST /v1/pair HTTP/1.1\r\nHost: "
+                    + self.host.encode()
+                    + b"\r\nOrigin: http://"
+                    + self.host.encode()
+                    + b"\r\nContent-Length: 50\r\n\r\n{"
+                )
+                s.sendall(part)
+                slow.append(s)
+            for _ in range(3):
+                started = time.monotonic()
+                self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 200)
+                self.assertLess(time.monotonic() - started, 1)
+            self.assertLessEqual(len(self.box._door.busy), home.CONNECTIONS)
+        finally:
+            for s in slow:
+                s.close()
+
+    def test_a_trickling_connection_ends_on_time(self):
+        with patch.object(home, "SECONDS", 1):
+            started = time.monotonic()
+            with socket.create_connection(("127.0.0.1", self.box.port), timeout=5) as s:
+                with self.assertRaises(OSError):
+                    while time.monotonic() - started < 5:
+                        s.sendall(b"G")
+                        time.sleep(0.1)
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_nothing_private_in_replies_or_output(self):
+        marked = self.root / "MARKER"
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        code = self.box._door.passes.add_viewer()
+        self.all = b""
+        with patch.object(
+            self.sightings, "feed", side_effect=RuntimeError(f"40.1234 {marked}")
+        ):
+            self.assertEqual(
+                self.code(self.ask("GET", "/v1/feed", cookie=viewer)),
+                (503, "unavailable"),
+            )
+        for path in ("/v1/feed", "/v1/settings", "/v1/status", "/v1/clips/" + ID):
+            self.ask("GET", path, cookie=owner)
+        self.act("share-confirm", "b" * 32, owner)
+        self.ask("POST", "/v1/pair", {"v": 1, "code": "00000000", "label": "x"})
+        with socket.create_connection(("127.0.0.1", self.box.port)) as s:
+            s.sendall(b"BROKEN MARKER\r\n\r\n")
+            self.all += s.recv(5000)
+        everything = self.all.decode() + self.output.getvalue()
+        for secret in (
+            owner,
+            viewer,
+            code,
+            self.card,
+            self.box.new_card,
+            "MARKER",
+            "40.1234",
+            "SECRET-KEY",
+            "127.0.0.1",
+        ):
+            self.assertNotIn(secret, everything)
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_many_screens_at_once(self):
+        owner = self.owner()
+        results = []
+
+        def look():
+            for _ in range(5):
+                results.append(self.ask("GET", "/v1/feed", cookie=owner)[0])
+
+        threads = [threading.Thread(target=look) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results, [200] * 40)
