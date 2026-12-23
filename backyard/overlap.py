@@ -6,6 +6,7 @@ docs/birdnet3.md before changing them or describing accuracy.
 """
 
 import math
+import time
 
 ANIMALS = {
     "Canis familiaris": "dog",
@@ -37,20 +38,29 @@ def _views(x, overlap):
         yield right
 
 
-def analyze(model, pcm, week_number, overlap=True, human=None):
+def analyze(model, pcm, week_number, overlap=True, deadline=None, human=None):
     """Include a plausible full-window winner for the temporary listening cue.
 
-    A list given as `human` receives the highest human score of each view.
+    With a deadline on the monotonic clock, the extra passes start only if all
+    that remain should finish before it, judged by the slowest pass so far.
+    A list given as `human` receives the highest human score of each view scored.
     """
     if len(pcm) != 288000:
         raise ValueError("Expected three seconds of mono signed 16-bit 48 kHz PCM")
     np = model.np
     x = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
     best = None
-    for view in _views(x, overlap):
+    slowest = 0
+    for done, view in enumerate(_views(x, overlap)):
+        if deadline is not None:
+            began = time.monotonic()
+            if done and began + slowest * (3 - done) > deadline:
+                break
         scores = model.score(view)
         if human is not None:
             human.append(float(scores[model.human].max()))
+        if deadline is not None:
+            slowest = max(slowest, time.monotonic() - began)
         if not np.isfinite(scores).all() or (scores[model.human] > SPEECH).any():
             return True, None, {}, None
         if best is None:
@@ -70,7 +80,8 @@ def analyze(model, pcm, week_number, overlap=True, human=None):
     winner = None
     if hints:
         i = max(hints, key=lambda i: full[i])
-        winner = (model.labels[i], float(full[i]))
+        # The third value says whether the bird is the top sound of the window.
+        winner = (model.labels[i], float(full[i]), int(i) == top)
     birds = {
         model.labels[i]: float(best[i])
         for i in np.flatnonzero(best >= REPEAT)
@@ -79,12 +90,24 @@ def analyze(model, pcm, week_number, overlap=True, human=None):
     return False, winner, birds, animal
 
 
-def halves(model, pcm):
-    """The highest human score in each half of a window, for a possible clip."""
+def halves(model, pcm, deadline, slowest):
+    """The highest human score in each half of a window, for a possible clip.
+
+    Each pass starts only if all that remain should finish before the deadline on
+    the monotonic clock. `slowest` is the time of the pass before. Without enough
+    time the result is empty, so the clip cannot be shared.
+    """
     x = model.np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
     views = _views(x, True)
     next(views)
-    return [float(model.score(view)[model.human].max()) for view in views]
+    human = []
+    for view in views:
+        began = time.monotonic()
+        if began + slowest * (2 - len(human)) > deadline:
+            return []
+        human.append(float(model.score(view)[model.human].max()))
+        slowest = max(slowest, time.monotonic() - began)
+    return human
 
 
 def clear(human):
@@ -93,9 +116,9 @@ def clear(human):
 
 
 def eligible_primary(winner, birds):
-    """Only full-window scores meeting the match floor can authorize replay."""
-    if winner and winner[1] >= REPEAT and winner[0] in birds:
-        return winner
+    """Only the top sound of the full window, at the match floor, can authorize replay."""
+    if winner and all(winner[2:]) and winner[1] >= REPEAT and winner[0] in birds:
+        return winner[:2]
     return None
 
 

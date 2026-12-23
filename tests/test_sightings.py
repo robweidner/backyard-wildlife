@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -177,9 +177,14 @@ class ClipRuleTests(Base):
     """The rules in "Sending clips", through the real listener loop."""
 
     def listen(
-        self, results, *, score=0.01, humans=None, half=0.01, gaps=(), step=None, **args
-    ):
-        """Each result is one window. `gaps` are windows skipped as clipped sound."""
+        self, results, *, score=0.01, humans=None, half=0.01, gaps=(), step=None,
+        ahead=100, scores=None, **args
+    ):  # fmt: skip
+        """Each result is one window. `gaps` are windows skipped as clipped sound.
+
+        `ahead` moves the windows, and so their deadlines, on the clock. With
+        `scores` the real analysis runs on them instead of the given results.
+        """
         settings = {
             "clips": False, "device": "unused", "latitude": 40, "longitude": -75,
             "overlap": False, "bats": False, "threads": 2, "timing": False,
@@ -190,6 +195,11 @@ class ClipRuleTests(Base):
         model = SimpleNamespace(np=np, human=[0])
         values = iter(half if isinstance(half, tuple) else (half,) * 99)
         model.score = lambda view: np.array([next(values)], dtype="float32")
+        if scores:
+            model.score = lambda view: np.array(scores, dtype="float32")
+            model.labels, model.human = [A, "Canis familiaris", "Homo sapiens"], [2]
+            model.birds, model.occurrence = {A}, lambda week: {A: 1}
+        self.scored = model.score = Mock(side_effect=model.score)
         base = time.monotonic()
 
         def samples(*_):
@@ -197,7 +207,7 @@ class ClipRuleTests(Base):
                 if step:
                     step(i)
                 raw = b"\xff\x7f" + PCM[2:] if i in gaps else PCM
-                yield base + 100 + i * 3, self.now - 30 + i * 3, raw
+                yield base + ahead + i * 3, self.now - 30 + i * 3, raw
             self.seen = [r["id"] for r in self.s.since(0)[0]]
             self.cleared = [k for k in self.seen if self.s.cleared_clip(k)]
             self.home = [k for k in self.seen if self.s.clip(k)]
@@ -214,7 +224,9 @@ class ClipRuleTests(Base):
             patch.object(models, "Model", return_value=model),
             patch.object(listener, "frames", samples),
             patch.object(listener, "common_names", return_value={B: "Blue Jay"}),
-            patch.object(overlap, "analyze", side_effect=analyze),
+            patch.object(
+                overlap, "analyze", side_effect=overlap.analyze if scores else analyze
+            ),
             patch.object(overlap, "scan"),
             patch.object(listener, "temperature", return_value=60),
         ):
@@ -333,6 +345,48 @@ class ClipRuleTests(Base):
             self.listen([HIT, HIT, QUIET])
         halves.assert_not_called()
 
+    def test_a_clip_needs_the_bird_to_be_the_top_sound(self):
+        for dog, kept in ((0.74, 1), (0.99, 0)):
+            with self.subTest(dog=dog):
+                self.s = self.make()
+                self.s.keep_clips("home", True)
+                self.s.keep_clips("share", True)
+                station = self.listen([None] * 3, scores=[0.75, dog, 0.01], clips=True)
+                self.assertGreaterEqual(len(self.seen), 1)  # the display keeps it
+                for clips in (station.birds, self.home, self.cleared):
+                    self.assertEqual(len(clips), kept)
+
+    def test_a_late_window_drops_the_shared_clip(self):
+        for ahead, passes, shared in ((100, 2, 1), (-9, 0, 0)):
+            with self.subTest(ahead=ahead):
+                self.s = self.make()
+                self.s.keep_clips("share", True)
+                self.s._wants["share"] = float("-inf")  # the choice covers it all
+                self.listen([HIT, HIT, QUIET], ahead=ahead)
+                self.assertEqual(self.scored.call_count, passes)
+                self.assertEqual((len(self.cleared), len(self.home)), (shared, 1))
+
+    def test_both_halves_are_scored_only_before_the_deadline(self):
+        for first, times, passes in (
+            (0.5, (0.5, 0.5), 2),
+            (1.0, (1.0, 1.0), 2),
+            (1.1, (), 0),  # two more would end after the next window is complete
+            (0.5, (2.2, 0.5), 1),  # the first half ran long
+        ):
+            with self.subTest(first=first, times=times):
+                clock, steps = [first], iter(times)
+
+                def score(view, clock=clock, steps=steps):
+                    clock[0] += next(steps)
+                    return np.array([0.01])
+
+                model = SimpleNamespace(np=np, human=[0], score=Mock(side_effect=score))
+                now = clock.__getitem__
+                with patch.object(overlap.time, "monotonic", lambda now=now: now(0)):
+                    human = overlap.halves(model, PCM, 3.0, first)
+                self.assertEqual(model.score.call_count, passes)
+                self.assertEqual(len(human), 2 if passes == 2 else 0)
+
     def test_analysis_reports_every_view(self):
         rows = iter([[0.9, 0.01], [0.9, 0.02], [0.9, 0.03]])
         model = SimpleNamespace(
@@ -357,7 +411,7 @@ class ClipRuleTests(Base):
             for i in range(2):
                 station.heard(i, 0, self.now, True)
                 station.observe(self.now - 3 + i * 3, i * 3, PCM, *HIT[1:3], None, None)
-            station.keep(None, "x", 1, PCM, [0], False, 0)
+            station.keep(None, "x", 1, PCM, [0], False, 0, 0)
         self.assertEqual([r[1] for r in station.rows], [A])
 
 

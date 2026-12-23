@@ -132,6 +132,7 @@ def main():
     took = []
     loudest = dict.fromkeys(names, 0.0)
     shown = set()
+    voices = dict.fromkeys(names, 0)
     begin = time.monotonic()
     for i in range(args.windows):
         if args.seconds and i > 1 and time.monotonic() - begin > args.seconds:
@@ -141,8 +142,9 @@ def main():
         name = names[i % len(names)]
         pcm = window(name, i)
         start = time.monotonic()
-        _speech, winner, birds, animal = overlap.analyze(model, pcm, week, args.overlap)
+        speech, winner, birds, animal = overlap.analyze(model, pcm, week, args.overlap)
         took.append(time.monotonic() - start)
+        voices[name] += speech
         if winner:
             loudest[name] = max(loudest[name], winner[1])
         if birds or animal:
@@ -163,6 +165,10 @@ def main():
         f"real_time={3 / median:.1f}x memory={memory():.0f}MB peak={peak:.0f}MB "
         f"temp={listener.temperature()}"
     )
+    # A window rejected as speech is never scored for birds, so it cannot count
+    # as a sound that stayed below the match rules.
+    rejected = {name: count for name, count in voices.items() if count}
+    print("windows rejected as speech:", rejected or "none")
     print(
         "generated sounds that reached a match score:",
         ", ".join(sorted(shown)) or "none",

@@ -104,7 +104,11 @@ def fetch():
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name, (base, _, size) in FILES.items():
         path = DATA / name
-        if not path.exists():
+        try:
+            verify(name)
+        except ValueError:
+            # Missing or damaged. The copy in place is replaced only by a
+            # download that verified.
             with NamedTemporaryFile(dir=DATA, delete=False) as tmp:
                 pending = Path(tmp.name)
                 try:
@@ -118,7 +122,7 @@ def fetch():
                     os.replace(pending, path)
                 finally:
                     pending.unlink(missing_ok=True)
-        print("Verified", verify(name).name, flush=True)
+        print("Verified", name, flush=True)
 
 
 def _filters(np):

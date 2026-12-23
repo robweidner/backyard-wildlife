@@ -21,7 +21,8 @@ from .sightings import wav
 
 DAY = 86400
 # A window arrives every three seconds and capture fails once analysis lags by
-# 2.8 seconds. Above this the extra passes rest so one slow window cannot stop it.
+# 2.8 seconds. Extra passes start only if they should finish before the next
+# window is complete. Above this they also rest for a minute.
 SLOW = 2.0
 
 
@@ -327,7 +328,7 @@ class Listener:
             self.save()
         return clip
 
-    def keep(self, model, key, number, pcm, human, extra, spent):
+    def keep(self, model, key, number, pcm, human, extra, spent, deadline):
         """Hold a clip for paired screens, and check it further for sharing."""
         try:
             if not self.sightings.wants():
@@ -336,7 +337,7 @@ class Listener:
             if human and self.sightings.candidate(number):
                 # Two more passes must not push analysis past its time limit.
                 if not extra and not self.hot and not self.rest and spent * 3 <= SLOW:
-                    human = human + overlap.halves(model, pcm)
+                    human = human + overlap.halves(model, pcm, deadline, spent)
                 clear = len(human) == 3 and overlap.clear(human)
             self.sightings.keep(key, number, wav(model.np, pcm), clear)
         except Exception as exc:
@@ -403,7 +404,7 @@ class Listener:
                         )
                         started = time.monotonic()
                         speech, winner, birds, animal = overlap.analyze(
-                            model, pcm, week(utc), extra, **options
+                            model, pcm, week(utc), extra, end + 3, **options
                         )
                         spent = time.monotonic() - started
                         self.pace(spent, extra, temp)
@@ -426,7 +427,7 @@ class Listener:
                                     int(utc), i * 3, pcm, winner, birds, animal, bat
                                 )
                         if key:
-                            self.keep(model, key, i, pcm, human, extra, spent)
+                            self.keep(model, key, i, pcm, human, extra, spent, end + 3)
                 return
             except (OSError, ValueError) as exc:
                 if not self.wide:
