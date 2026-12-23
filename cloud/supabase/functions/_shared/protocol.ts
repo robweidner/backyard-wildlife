@@ -146,7 +146,7 @@ async function hmac(key: Uint8Array<ArrayBuffer>, message: string): Promise<stri
 export const helloProof = (keyHash: Uint8Array<ArrayBuffer>, host: string, station: string, nonce: string): Promise<string> =>
   hmac(keyHash, ["yc-cloud-1", host, station, nonce].join("\n"));
 
-/** One IPv4 address, or the /64 network of an IPv6 address. Null for anything else. */
+/** One IPv4 address, or the /48 network of an IPv6 address. Null for anything else. */
 function network(value: string): string | null {
   const four = (x: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(x) && x.split(".").every((n) => Number(n) < 256);
   if (four(value)) return value;
@@ -156,14 +156,16 @@ function network(value: string): string | null {
   const [head, tail] = new URL(`http://[${value}]/`).hostname.slice(1, -1).split("::");
   const [first, last] = [head, tail ?? ""].map((part) => (part ? part.split(":") : []));
   const zeros = Array(8 - first.length - last.length).fill("0");
-  return [...first, ...zeros, ...last].slice(0, 4).join(":") + "/64";
+  return [...first, ...zeros, ...last].slice(0, 3).join(":") + "/48";
 }
 
-/** A keyed hash of a sender's address, so that the address itself is never kept. */
-export async function senderHash(address: string | null, key: string): Promise<string | null> {
-  const from = network((address ?? "").trim().toLowerCase());
-  return from && (await hmac(new TextEncoder().encode(key), from));
-}
+/**
+ * A keyed hash of a sender's address, so that the address itself is never kept.
+ * Everything that is not one address counts as one sender, so a wrong setting
+ * makes the limits tighter and never takes them away.
+ */
+export const senderHash = (address: string | null, key: string): Promise<string> =>
+  hmac(new TextEncoder().encode(key), network((address ?? "").trim().toLowerCase()) ?? "unknown");
 
 /** Exact length, the one allowed header, and the hash the station promised. */
 export async function checkClip(data: Uint8Array<ArrayBuffer>, promised: string | null): Promise<void> {

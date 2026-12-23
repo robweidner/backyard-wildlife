@@ -143,7 +143,7 @@ npx playwright install chromium
 node tests/browser.mjs                      # the station display
 node tests/view.mjs                         # the home page and the sharing site
 python3 -m tools.slice --check              # a simulated station, both pages and a pretend service
-node --test cloud/tests/protocol.test.mjs   # what the sharing service accepts
+node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs   # what the sharing service accepts
 ```
 
 All of them use simulated data and stay on this computer. The [sharing service](cloud/supabase/README.md) has more checks that need Docker. See [Contributing](CONTRIBUTING.md).

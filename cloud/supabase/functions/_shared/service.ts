@@ -47,7 +47,7 @@ export function ownHost(): string {
 }
 
 /**
- * Who sent this, as a keyed hash for the database, or null if that is unknown.
+ * Who sent this, as a keyed hash for the database, or null without the setting.
  * SENDER_HEADER names the header that the hosting service itself writes over. Any
  * other header could be made up by the sender, so none is read without it.
  */
@@ -59,7 +59,5 @@ export async function sender(request: Request): Promise<string | null> {
     console.error("HASH_KEY is not set");
     throw new Refusal("unavailable");
   }
-  const hash = await senderHash(request.headers.get(header), secret);
-  if (!hash) console.error("No usable address in SENDER_HEADER");
-  return hash && "\\x" + hash;
+  return "\\x" + (await senderHash(request.headers.get(header), secret));
 }

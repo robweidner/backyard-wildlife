@@ -287,7 +287,7 @@ The cloud answers a successful `confirm`, `consent`, clip upload or `DELETE /v1/
 
 **Limits on codes.** Anyone can ask the cloud for a link code or a sign-in code, so the cloud should limit each sender: 10 link codes and 20 sign-in codes an hour, unless its operator sets others. It answers `slow_down` beyond that.
 
-- It may use a sender's network address only if the hosting service itself writes it on every request. It must not trust an address the sender could have written. It keeps only a keyed hash, for one hour.
+- It may use a sender's network address only if the hosting service itself writes it on every request. It must not trust an address the sender could have written. It keeps only a keyed hash, for one hour. All IPv6 addresses of one /48 network are one sender. If the expected address is missing or is not a single address, all such requests together are one sender.
 - One email address gets one sign-in code at a time. While a code still works and is unused, asking again sends nothing and leaves that code valid.
 - Every answer to a request for a sign-in code must be the same for known and unknown addresses.
 

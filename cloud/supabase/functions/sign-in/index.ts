@@ -26,12 +26,17 @@ async function post(path: string, body: unknown): Promise<number> {
 async function send(email: string): Promise<void> {
   try {
     if (!(await rpc<boolean>("claim_code", { address: email }))) return;
-    // 422 means the account is already there.
-    const made = await post("/auth/v1/admin/users", { email, email_confirm: true });
-    const sent = await post("/auth/v1/otp", { email, create_user: false });
-    if (sent < 300) return;
-    console.error(`Sign-in code not sent: ${made} ${sent}`);
-    // Nothing was sent, so the next request may try again.
+    try {
+      // 422 means the account is already there.
+      const made = await post("/auth/v1/admin/users", { email, email_confirm: true });
+      const sent = await post("/auth/v1/otp", { email, create_user: false });
+      if (sent < 300) return;
+      console.error(`Sign-in code not sent: ${made} ${sent}`);
+    } catch {
+      console.error("Sign-in code perhaps not sent");
+    }
+    // The next request may try again. If a code did go out, the sign-in service
+    // itself still refuses to replace it while it works.
     await rpc("release_code", { address: email });
   } catch {
     console.error("Sign-in code not sent");

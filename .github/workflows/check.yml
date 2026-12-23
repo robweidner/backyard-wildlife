@@ -34,4 +34,4 @@ jobs:
       - run: node tests/browser.mjs
       - run: node tests/view.mjs
       - run: python -m tools.slice --check
-      - run: node --test cloud/tests/protocol.test.mjs
+      - run: node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs

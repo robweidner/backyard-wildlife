@@ -73,10 +73,15 @@ test("a sender is one address, kept only as a keyed hash", async () => {
   assert.notEqual(await of("203.0.113.7"), await of("203.0.113.8"));
   assert.notEqual(await of("203.0.113.7"), await senderHash("203.0.113.7", "x".repeat(32)));
   assert.equal(await of("::ffff:203.0.113.7"), await of(" 203.0.113.7 "));
-  // One home has a whole /64 of IPv6 addresses.
-  assert.equal(await of("2001:db8:1:2::1"), await of("2001:DB8:1:2:ffff:0:0:9"));
-  assert.notEqual(await of("2001:db8:1:2::1"), await of("2001:db8:1:3::1"));
-  for (const bad of [null, "", "203.0.113.7, 198.51.100.1", "203.0.113.256", "localhost", "1:2", "::1]/", "12345::", "1.2.3"]) assert.equal(await of(bad), null, String(bad));
+  // One customer can have a whole /48 of IPv6 addresses.
+  assert.equal(await of("2001:db8:1:2::1"), await of("2001:DB8:1:ffff:ffff:0:0:9"));
+  assert.equal(await of("2001:db8::1"), await of("2001:db8:0:9::"));
+  assert.notEqual(await of("2001:db8:1:2::1"), await of("2001:db8:2:2::1"));
+  // What is not one address is one sender for all of them.
+  const unknown = await of(null);
+  assert.match(unknown, /^[0-9a-f]{64}$/);
+  assert.notEqual(unknown, await of("203.0.113.7"));
+  for (const bad of ["", "203.0.113.7, 198.51.100.1", "203.0.113.256", "localhost", "1:2", "::1]/", "12345::", "1.2.3"]) assert.equal(await of(bad), unknown, bad);
 });
 
 test("a clip needs the exact length, header and hash", async () => {
