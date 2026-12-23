@@ -411,7 +411,7 @@ Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256
 
 - The owner can delete one clip, all clips, one sighting, or the whole station.
 - A deleted item must disappear from every reply at once. The stored file must be gone within one hour.
-- Turning clips off stops uploads at once. The page then asks whether to delete clips already shared.
+- Turning clips off stops uploads at once. The page then says how to delete clips already shared: on the sharing site, or with `share-erase`. A home action that deletes only the shared clips is later work.
 - `share-erase` calls `DELETE /v1/box`, which deletes sightings, clips, viewers, invitations and the key.
 - A deleted `id` stays refused for 48 hours, so a delayed upload cannot bring it back.
 - Restoring a backup must not bring back deleted items.
