@@ -351,7 +351,6 @@ function showSettings(now, name, message = "") {
   }
 }
 
-let link = null; // the code shown while an account is being linked
 const REASONS = {
   sharing_ended: "The sharing service ended sharing for this box.",
   bad_key: "The sharing service no longer accepts this box.",
@@ -366,7 +365,7 @@ const REASONS = {
   consent_needed: "The sharing service needs you to agree to sound clips again.",
 };
 function sharing(share, { act, set, again, name }) {
-  const why = share.problem ? (REASONS[share.problem] ?? `The sharing service refused something (${share.problem}).`) : null;
+  const why = share.problem ? (Object.hasOwn(REASONS, share.problem) ? REASONS[share.problem] : `The sharing service refused something (${share.problem}).`) : null;
   const part = (...parts) =>
     el(
       "section",
@@ -388,16 +387,10 @@ function sharing(share, { act, set, again, name }) {
       yes: "Turn on sharing",
     });
     if (!agreed) return;
-    const reply = await change("share", "on");
-    if (!reply) return;
-    link = reply;
-    await again();
+    if (await change("share", "on")) await again();
   });
   const off = act("Turn off sharing", async () => {
-    if (await change("share", "off")) {
-      link = null;
-      await again();
-    }
+    if (await change("share", "off")) await again();
   });
   const erase = act("Stop and delete everything shared", async () => {
     if (!(await ask({ title: "Delete everything shared?", body: ["The service deletes this box's birds, sounds, viewers and invitations. Birds stay visible at home."], yes: "Delete" }))) return;
@@ -406,15 +399,15 @@ function sharing(share, { act, set, again, name }) {
 
   switch (share.state) {
     case "linking": {
-      const site = /^https?:\/\//.test(link?.verify_url) ? link.verify_url : null;
+      const site = /^https?:\/\//.test(share.verify_url) ? share.verify_url : null;
       return part(
-        ...(link?.user_code
+        ...(share.user_code
           ? [
               el("p", {}, "Open the sharing site, sign in, and type this code:"),
-              el("p", { class: "big" }, link.user_code),
+              el("p", { class: "big" }, share.user_code),
               site && el("p", {}, el("a", { href: site, target: "_blank", rel: "noopener noreferrer" }, site)),
             ]
-          : [el("p", {}, "Waiting for the code to be approved. If you no longer have the code, turn sharing off and on again.")]),
+          : [el("p", {}, "Waiting for the code to be approved.")]),
         off,
       );
     }

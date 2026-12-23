@@ -56,6 +56,9 @@ SHARING = (
     "erasing",
     "notice",
     "station_id",
+    "user_code",
+    "verify_url",
+    "expires_s",
 )
 OFF = {
     "state": "off",

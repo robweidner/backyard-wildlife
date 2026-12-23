@@ -192,9 +192,15 @@ try {
   const sharing = () => phone.page.evaluate(async () => (await (await fetch("/v1/settings")).json()).sharing);
   const stranger = await device(PHONE);
   await siteCode(stranger, at.stranger);
-  await approve(stranger, await askToShare());
+  const linkCode = await askToShare();
+  await phone.page.reload();
+  await phone.button("Settings").click();
+  await expect(phone.page.locator(".big")).toHaveText(linkCode);
+  also("A reload of the settings page keeps the link code");
+  await approve(stranger, linkCode);
   await expect(phone.page.locator("strong")).toHaveText("s…@example.com", WAIT);
   await phone.button("Refuse").click();
+  await phone.card(at.card);
   await expect(phone.page.locator("#sharing")).toContainText("Nothing leaves your home");
   await stranger.page.goto(at.site);
   await expect(stranger.page.getByRole("heading", { level: 1 })).toBeVisible();

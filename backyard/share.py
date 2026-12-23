@@ -199,6 +199,11 @@ class Share:
             }
             if state == "confirm":
                 result["station_id"] = self._link["station_id"]
+            elif self._link:
+                # A page that was reloaded can show the code again.
+                left = max(0, int(self._link["ends"] - time.monotonic()))
+                result |= {k: self._link[k] for k in ("user_code", "verify_url")}
+                result["expires_s"] = left
             return result
 
     def turn_on(self):

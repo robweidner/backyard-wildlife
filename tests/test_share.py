@@ -330,6 +330,30 @@ class ShareTests(unittest.TestCase):
         self.until(lambda: self.share.status()["state"] == "on")
         self.assertEqual(self.share.status()["clips"], "off")
 
+    def test_a_station_the_service_does_not_know(self):
+        for status, code in ((401, "bad_key"), (410, "sharing_ended")):
+            with self.subTest(code):
+                self.on()
+                self.cloud.plan("/v1/box/hello", status, code)
+                self.share._checked = None
+                self.until(lambda: self.share.status()["state"] == "ended")
+                self.assertEqual(self.share.status()["problem"], code)
+                self.assertNotIn("station_key", self.share._state)
+
+    def test_the_link_code_stays_available_until_it_is_used(self):
+        made = self.share.turn_on()
+        shown = self.share.status()
+        self.assertEqual(shown["state"], "linking")
+        self.assertEqual({k: shown[k] for k in made if k != "expires_s"}, {
+            k: made[k] for k in ("user_code", "verify_url")
+        })  # fmt: skip
+        self.assertTrue(0 < shown["expires_s"] <= made["expires_s"])
+        self.assertNotIn("device_code", shown)
+        self.share.turn_off()
+        self.assertNotIn("user_code", self.share.status())
+        self.on()
+        self.assertNotIn("user_code", self.share.status())
+
     def test_errors_that_drop_a_message(self):
         box = self.on()
         for status, code in (
@@ -539,6 +563,9 @@ class ShareTests(unittest.TestCase):
                 time.sleep(0.2)
                 self.assertEqual(self.count("/v1/box/clips/"), before + 1)
                 self.assertNotIn(key, box["clips"])
+                # Only this clip is dropped. The owner's choice stays.
+                self.assertEqual(self.share.status()["clips"], "on")
+                self.assertTrue(self.sightings.wants("share"))
         with self.subTest("sighting_first"):
             self.cloud.plan("/v1/box/clips/", 409, "sighting_first")
             key = self.hear(at=int(time.time()) - self.window, clip=True)

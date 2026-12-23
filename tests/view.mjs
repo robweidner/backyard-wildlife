@@ -201,8 +201,8 @@ function box() {
     if (action === "home-clips") s.home_clips = arg === "on";
     if (action === "near-screen") s.near_screen = arg === "on";
     if (action === "share" && arg === "on") {
-      s.sharing = { state: "linking", clips: "off" };
       const { user_code, verify_url, expires_s } = example("link-start-reply");
+      s.sharing = { state: "linking", clips: "off", user_code, verify_url, expires_s };
       return { v: 1, user_code, verify_url, expires_s };
     }
     if ((action === "share" && arg === "off") || action === "share-erase") s.sharing = { state: "off", clips: "off" };
@@ -524,6 +524,52 @@ try {
         ["remove-all", ""],
       ],
     );
+    await t.close();
+  });
+
+  later("Settings say why sharing stopped and what the box still keeps", async () => {
+    const station = box();
+    station.paired = true;
+    station.role = "owner";
+    const t = await open({ answer: station.answer });
+    await t.page.goto(HOME + "/");
+    const part = t.page.locator("#sharing");
+    const show = async (change) => {
+      station.settings.sharing = { ...example("settings").sharing, state: "off", account_hint: null, ...change };
+      await t.press(t.button("Settings"));
+    };
+    const back = () => t.press(t.button("Back to the birds"));
+
+    const { user_code, verify_url, expires_s } = example("link-start-reply");
+    await show({ state: "linking", user_code, verify_url, expires_s });
+    await expect(part.locator(".big")).toHaveText(user_code);
+    await t.page.reload();
+    await t.press(t.button("Settings"));
+    await expect(part.locator(".big")).toHaveText(user_code);
+    await expect(part.getByRole("link")).toHaveAttribute("href", verify_url);
+    await back();
+    const evil = "<b>Closing</b> on 1 June";
+    await show({ state: "ended", problem: "sharing_ended", notice: evil });
+    await expect(part.locator(".notice")).toHaveText("Message from the sharing service: " + evil);
+    await expect(part.locator(".why")).toHaveText("The sharing service ended sharing for this box.");
+    await back();
+    await show({ problem: "constructor" });
+    await expect(part.locator(".why")).toHaveText("The sharing service refused something (constructor).");
+    await back();
+    await show({ erasing: true });
+    await expect(part).toContainText("has not confirmed it yet");
+    await expect(part.getByRole("button")).toHaveCount(0);
+    await back();
+    await show({ account_hint: "r…@example.com" });
+    await expect(part).toContainText("Turning sharing on again needs a new code");
+    await expect(t.button("Stop and delete everything shared")).toBeVisible();
+    await back();
+    await show({ state: "on", account_hint: "r…@example.com" });
+    await expect(part).toContainText("keeps its key only so that you can delete everything later");
+    await back();
+    await show({});
+    await expect(part).toContainText("Nothing leaves your home");
+    await expect(part.getByRole("button")).toHaveCount(1);
     await t.close();
   });
 

@@ -94,6 +94,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(listed, sorted(set(listed)))
         self.assertEqual(share.SENSITIVE, set(listed))
         self.assertEqual(fake_cloud.SENSITIVE, listed)
+        folder = ROOT / "cloud/supabase/migrations"
+        text = "\n".join(p.read_text() for p in sorted(folder.glob("*.sql")))
+        rows = re.findall(r"insert into public\.sensitive_species[^;]*;", text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(sorted(re.findall(r"\('([^']+)'\)", rows[0])), listed)
+
+    def test_the_page_checks_use_the_rules_the_door_sends(self):
+        rules = re.search(
+            r'HOME_RULES =\s*"([^"]+)"', (ROOT / "tests/view.mjs").read_text()
+        )
+        self.assertEqual(rules[1], home.POLICY)
 
     def send(self, name, message):
         """Give one request to the fake service, with a station that may send it."""
@@ -177,7 +188,8 @@ class ProtocolTests(unittest.TestCase):
         sample = EXAMPLES["settings"]["sharing"]
         self.assertEqual(box.status().keys(), sample.keys())
         self.assertEqual(home.OFF.keys(), sample.keys())
-        self.assertEqual({*home.SHARING}, {*sample, "station_id"})
+        only_sometimes = {"station_id", "user_code", "verify_url", "expires_s"}
+        self.assertEqual({*home.SHARING}, {*sample, *only_sometimes})
         return sample
 
     def until(self, look):

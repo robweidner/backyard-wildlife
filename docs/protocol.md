@@ -107,6 +107,7 @@ One clip is the exact three-second window that matched, resampled to 32,000 Hz.
 - 16 characters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, printed in four groups. Generate it with a secure random source, one per station.
 - To use a typed code, remove hyphens and spaces, change to upper case, then change `I` and `L` to `1` and `O` to `0`.
 - The code must never be sent over the network. A QR code on the card may carry it after `#` in the address, because browsers do not send that part. The page must remove it from the address bar at once.
+- A scanned address is the home door's address, `/`, `#` and the code: `http://yardchorus-XXXX.local:8780/#YC7K-3M9Q-T2RV-8XHD`. The code is either the 16-character card code, with or without hyphens, or the eight digits that add a viewer. The page ignores anything else.
 - The page proves it knows the code:
 
   `proof = HMAC-SHA256(key = code, message)` in lowercase hexadecimal, where the message is four lines joined by single newlines with none at the end: `yc-home-1`, the action, the nonce, the argument.
@@ -144,7 +145,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | Request | Needs | Result |
 | --- | --- | --- |
 | `GET /v1/status` | Nothing | `{"v":1,"pairing":"setup"}` or `"paired"`. Nothing else. |
-| `POST /v1/challenge` | Nothing | `{"v":1,"nonce":"…","expires_s":60}` |
+| `POST /v1/challenge` | Nothing, and no body | `{"v":1,"nonce":"…","expires_s":60}` |
 | `POST /v1/pair` | Eight-digit code | 204 and a viewer pass |
 | `GET /v1/feed` | Any pass | The feed |
 | `GET /v1/clips/{id}` | Any pass, and home clips on | One clip |
@@ -207,6 +208,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 `sharing.state` is `off`, `linking`, `confirm`, `on`, `retrying` or `ended`. The page must tell the owner about these when they are present:
 
+- `user_code`, `verify_url` and `expires_s` appear only while the state is `linking`, so that a reloaded page can still show the link code. `expires_s` is the time left.
 - `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
 - `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, and `not_erased` when 14 days passed before the cloud confirmed an erase.
 - `erasing` is true from `share-erase` until the cloud confirms it. Sharing cannot be turned on in that time.
@@ -218,6 +220,8 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 All cloud requests use HTTPS with normal certificate checks. The station must not follow redirects. Paths are relative to one service address built into the release.
 
 ### Linking a station
+
+Only an owner whom the operator has approved can link a station. An invited viewer cannot.
 
 1. The owner uses `share` with `on`. The station calls `POST /v1/link/start` and passes `user_code`, `verify_url` and `expires_s` to the page.
 2. The station's page shows `user_code` and a link to the sharing site. The owner signs in there and approves the code.
@@ -267,7 +271,7 @@ All cloud requests use HTTPS with normal certificate checks. The station must no
 { "v": 1 }
 ```
 
-A successful `confirm`, `consent`, clip upload or `DELETE /v1/box` is answered with 200 or 204. The station ignores the content.
+The cloud answers a successful `confirm`, `consent`, clip upload or `DELETE /v1/box` with 204 and no content.
 
 **Turning sharing off** stops sending at once. The station keeps its key only so that the owner can still use `share-erase` later. It must not use the key for anything else. Turning sharing on again needs a new link.
 
@@ -278,6 +282,7 @@ At each start and every 24 hours, before it sends its key, the station must chec
 1. The station sends `POST /v1/box/hello` with its `station_id` and a new random nonce, and no key.
 2. The cloud replies with `proof = HMAC-SHA256(key = SHA-256 of the station key, message)`. The message is three lines: `yc-cloud-1`, the station ID, the nonce.
 3. If the proof is wrong, the station must not send its key or any data.
+4. For a station it does not know, the cloud answers `bad_key` or `sharing_ended`. The station accepts either one and stops sharing.
 
 <!-- example: hello -->
 ```json
@@ -337,7 +342,7 @@ Test values: with the station ID and key above and the nonce `ffeeddccbbaa998877
 - `rejected` lists the `id` of each refused sighting, as `accepted` does. The station does not send those again.
 - `clips` is `accepting` or `paused`. The station uploads clips only while it is `accepting`.
 - Only birds heard after the owner confirmed the account are sent.
-- `station.name` is the station's own name, set on the station. The page must suggest avoiding an address or surname. A separate nickname for sharing is later work.
+- `station.name` is the station's own name, 1 to 80 characters, set on the station. The page must suggest avoiding an address or surname. A separate nickname for sharing is later work.
 - Send at most every 120 seconds when there is something new, and otherwise every 600 seconds to show the station is online. The cloud reports `offline` after 1,500 seconds.
 - At most 200 sightings and 64 KB in one request.
 - The cloud rejects a sighting more than 120 seconds in the future or more than 48 hours old. The station sends nothing until its clock is confirmed.
@@ -369,6 +374,8 @@ Clips need their own choice. On `share-clips`, the station first calls `POST /v1
 { "v": 1, "clips": true, "text_version": "2026-12-draft-1", "at": 1782475000 }
 ```
 
+`text_version` names the consent text the owner saw. It is required when `clips` is true and optional when it is false.
+
 The station may upload a clip only when **all** of these hold:
 
 1. The clip choice was on when the sound was heard, and still is.
@@ -378,8 +385,10 @@ The station may upload a clip only when **all** of these hold:
 5. Ten minutes have passed, so the owner can turn sharing off first.
 6. The station has not been paused since.
 
-Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256 in `X-Content-SHA256`. The sighting must already be accepted. The cloud checks the exact length, the fixed header and the hash.
+Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256 in `X-Content-SHA256`, in lowercase hexadecimal. The sighting must already be accepted. The cloud checks the exact length, the fixed header and the hash.
 
+- The cloud answers `consent_needed` only when there is no current consent. The station then turns the clip choice off.
+- For one clip that the current choice does not cover, such as a sound heard before the choice was made, the cloud answers `not_found`. The station drops that clip only. It must not turn the choice off.
 - At most 60 clips a day from one station.
 - Clips wait in memory only. A restart, a pause, or turning the choice off discards them. The station must not write them to its card.
 - **The speech check lowers the chance of a voice in a clip. It cannot rule one out.** The consent text must say so.
