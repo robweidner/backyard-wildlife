@@ -95,7 +95,9 @@ def doors(args, sightings, folder):
         host = "127.0.0.1" if args.fast else "0.0.0.0"
         door = home.start(sightings, folder, share, args.home_port, host=host)
         opened.append(door)
-        print("Home viewing is open on this network at", door.url, flush=True)
+        # A service's output is kept in a log, where the address has no place.
+        where = f" at {door.url}" if sys.stdout.isatty() else ""
+        print(f"Home viewing is open on this network{where}", flush=True)
         if door.new_card and sys.stdout.isatty():
             print("Card code, shown once:", door.new_card, flush=True)
         elif door.new_card:

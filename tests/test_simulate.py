@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import os
 import signal
@@ -85,20 +86,51 @@ class SimulateTests(unittest.TestCase):
         self.assertFalse((log.parent.parent / "history.json").exists())
 
     def test_options_are_off_and_limited(self):
-        for extra in (
-            ["--demo", "--home"],
-            ["--listen", "--fast"],
-            ["--demo", "--fast"],
+        # Nothing may start, even if a check were missing.
+        real = ["--device", "hw:CARD=X,DEV=0", "--latitude", "40", "--longitude", "-75"]
+        for extra, reason in (
+            (["--demo", "--home"], "Use --simulate"),
+            (["--listen", "--fast", *real], "only with --simulate"),
+            (["--demo", "--fast"], "only with --simulate"),
         ):
             with (
                 self.subTest(extra),
                 patch.object(sys, "argv", ["backyard", *extra]),
-                patch("sys.stderr"),
-                self.assertRaises(SystemExit),
+                patch.object(station, "session", side_effect=AssertionError("started")),
+                patch("sys.stderr", new=io.StringIO()) as errors,
             ):
-                station.main()
+                with self.assertRaises(SystemExit):
+                    station.main()
+                self.assertIn(reason, errors.getvalue())
         off = SimpleNamespace(home=False, share_url=None, simulate=False)
         self.assertIsNone(station.make_sightings(off, NAMES, self.root))
+
+    def open_door(self, fast, terminal):
+        from backyard import home
+
+        args = SimpleNamespace(home=True, share_url=None, fast=fast, home_port=0)
+        door = SimpleNamespace(
+            url="http://192.168.7.20:8780/", new_card=None, close=lambda: None
+        )
+        output = io.StringIO()
+        output.isatty = lambda: terminal
+        with (
+            patch.object(home, "start", return_value=door) as start,
+            patch("sys.stdout", new=output),
+            station.doors(args, object(), self.root),
+        ):
+            pass
+        return start.call_args.kwargs["host"], output.getvalue()
+
+    def test_fast_stays_on_this_computer(self):
+        self.assertEqual(self.open_door(True, True)[0], "127.0.0.1")
+        self.assertEqual(self.open_door(False, True)[0], "0.0.0.0")
+
+    def test_the_home_address_is_shown_only_in_a_terminal(self):
+        self.assertIn("192.168.7.20", self.open_door(False, True)[1])
+        shown = self.open_door(False, False)[1]
+        self.assertIn("Home viewing is open", shown)
+        self.assertNotIn("192.168", shown)
 
     def test_a_door_that_fails_leaves_the_station_running(self):
         args = SimpleNamespace(
