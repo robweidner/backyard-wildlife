@@ -552,6 +552,89 @@ class ShareTests(unittest.TestCase):
         self.on()
         self.assertEqual(self.restart()["state"], "on")
 
+    def unwritable(self, name="share.off", only_removal=False):
+        real = share.write_private
+
+        def write(path, data):
+            if path.name == name and (data is None or not only_removal):
+                raise OSError("bad write")
+            return real(path, data)
+
+        return patch.object(share, "write_private", write)
+
+    def test_a_late_read_never_turns_sharing_on_again(self):
+        self.on(clips=True)
+        self.share.close()
+        # Nothing on the card says that the station started with sharing off.
+        with self.unwritable():
+            with self.unreadable():
+                self.share = self.make()
+                self.assertTrue(self.share.status()["unsaved"])
+            self.until(lambda: self.share.status()["account_hint"])
+            self.assertEqual(self.share.status()["state"], "off")
+            self.assertFalse(self.sightings.wants("share"))
+        self.quiet_for(0.2)
+
+    def test_a_wanted_erase_is_shown_before_the_settings_can_be_read(self):
+        self.on()
+        self.share.close()
+        with self.unreadable():
+            self.share = self.make()
+            self.assertFalse(self.share.status()["erasing"])
+            self.share.turn_off(erase=True)
+            for restart in (False, True):
+                with self.subTest(restart=restart):
+                    if restart:
+                        self.restart()
+                    status = self.share.status()
+                    self.assertTrue(status["erasing"])
+                    self.assertEqual(status["problem"], "not_saved")
+        self.until(lambda: self.id not in self.cloud.stations)
+        self.until(lambda: not self.share.status()["erasing"])
+
+    def test_the_warning_about_lost_settings_stays(self):
+        self.on()
+        self.share.close()
+        (self.root / "share.json").write_text("{")
+        self.share = self.make()
+        for erase in (False, True, False):
+            self.share.turn_off(erase=erase)
+            status = self.share.status()
+            self.assertEqual((status["state"], status["problem"]), ("off", "not_saved"))
+            self.assertFalse(status["erasing"])
+        self.assertEqual(self.restart()["problem"], "not_saved")
+        self.on()  # until there is a new link
+        self.assertIsNone(self.share.status()["problem"])
+
+    def test_no_new_link_while_an_old_note_remains(self):
+        self.on()
+        self.share.close()
+        with self.unwritable(only_removal=True):
+            with self.unreadable():
+                self.share = self.make()
+                self.share.turn_off(erase=True)
+            self.until(lambda: self.id not in self.cloud.stations)
+            self.until(lambda: not self.share.status()["erasing"])
+            self.assertEqual((self.root / "share.off").read_bytes(), b"erase")
+            before = len(self.cloud.log)
+            with self.assertRaises(OSError):
+                self.share.turn_on()
+            self.assertEqual(len(self.cloud.log), before)
+        self.until(lambda: not (self.root / "share.off").exists())
+        self.on()
+        self.assertEqual(self.restart()["state"], "on")
+
+    def test_an_empty_note_counts_as_off_once(self):
+        self.on(clips=True)
+        self.share.close()
+        (self.root / "share.off").touch(mode=0o600)
+        self.share = self.make()
+        self.assertEqual(self.share.status()["state"], "off")
+        self.assertFalse(self.sightings.wants("share"))
+        self.assertFalse((self.root / "share.off").exists())
+        self.on()
+        self.assertEqual(self.restart()["state"], "on")
+
     def test_content_that_makes_no_sense_still_keeps_a_wanted_erase(self):
         self.on()
         self.cloud.always = (503, b"{}", {})

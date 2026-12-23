@@ -243,7 +243,7 @@ class Share:
         state = self._state | changes
         write_private(self._path, json.dumps(state).encode())
         self._state = state
-        if self._noted:
+        if self._noted is not None:
             write_private(self._note, None)
             self._noted = None
         self._unsaved = False
@@ -311,7 +311,9 @@ class Share:
                 "waiting": len(self._fill()) if on else 0,
                 "last_sent": self._state.get("last_sent") if on else None,
                 "problem": self._state.get("problem"),
-                "erasing": bool(self._state.get("erase")),
+                "erasing": bool(
+                    self._state.get("erase") or (self._unread and self._erase_too)
+                ),
                 "notice": self._state.get("notice"),
                 "unsaved": self._unsaved,
             }
@@ -334,6 +336,8 @@ class Share:
                 raise OSError("The clock is not confirmed")
             if self._unread:  # a new link would write over the old key
                 raise OSError("The sharing settings cannot be read")
+            if self._noted is not None:  # or meet an old erase at the next start
+                raise OSError("An old note about sharing cannot be removed")
             self._link = None
             self._changed()
             turn = self._turn
@@ -418,7 +422,12 @@ class Share:
         with self._wake:
             self._link = None
             self._changed()  # first, whatever the card does
-            self._stop("off", "not_saved" if self._unread else None)
+            # Without a key, what was shared may still be online.
+            lost = self._unread or (
+                self._state.get("problem") == "not_saved"
+                and "station_key" not in self._state
+            )
+            self._stop("off", "not_saved" if lost else None)
             self._erase_too = self._unread and bool(erase or self._erase_too)
             erase = bool(erase or self._state.get("erase")) and (
                 "station_key" in self._state

@@ -572,6 +572,14 @@ try {
     await back();
     await show({ problem: "not_saved" });
     await expect(part.locator(".why")).toContainText("started with sharing and sound clips off");
+    await expect(part).toContainText("No birds or sounds are sent");
+    await expect(part).not.toContainText("Nothing leaves your home");
+    await back();
+    await show({ problem: "not_saved", erasing: true });
+    await expect(part.locator(".why")).toContainText("could not read or save its sharing settings");
+    await expect(part).toContainText("still has to be done or confirmed");
+    await expect(part).not.toContainText("Nothing leaves your home");
+    await expect(part.getByRole("button")).toHaveCount(0);
     await back();
     await show({ erasing: true, problem: "update_needed" });
     await expect(part.locator(".why")).toContainText("until the box has an update");

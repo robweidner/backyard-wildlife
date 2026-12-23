@@ -367,7 +367,8 @@ const REASONS = {
 };
 function sharing(share, { act, set, again, name }) {
   // While a deletion is wanted, an update means something else than below.
-  const why = share.problem && !share.erasing ? (Object.hasOwn(REASONS, share.problem) ? REASONS[share.problem] : `The sharing service refused something (${share.problem}).`) : null;
+  const unread = share.problem === "not_saved";
+  const why = share.problem && (!share.erasing || unread) ? (Object.hasOwn(REASONS, share.problem) ? REASONS[share.problem] : `The sharing service refused something (${share.problem}).`) : null;
   const part = (...parts) =>
     el(
       "section",
@@ -466,6 +467,10 @@ function sharing(share, { act, set, again, name }) {
         el("div", { class: "row" }, start, off, share.account_hint ? erase : null),
       );
     default:
+      if (share.erasing && unread)
+        return part(
+          el("p", {}, "Off. No birds or sounds are sent. Deleting everything that was shared still has to be done or confirmed. The box keeps trying."),
+        );
       if (share.erasing)
         return part(
           el("p", {}, "Off. The box has asked the sharing service to delete everything, and the service has not confirmed it yet. The box keeps asking. You can turn sharing on again after that."),
@@ -477,7 +482,7 @@ function sharing(share, { act, set, again, name }) {
           el("p", {}, "The box keeps its key only so that you can delete everything here. Turning sharing on again needs a new code."),
           el("div", { class: "row" }, start, erase),
         );
-      return part(el("p", {}, "Off. Nothing leaves your home."), start);
+      return part(el("p", {}, unread ? "Off. No birds or sounds are sent." : "Off. Nothing leaves your home."), start);
   }
 }
 
