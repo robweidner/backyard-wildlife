@@ -47,6 +47,8 @@ python -m tools.bench --windows 100 --overlap
 python -m tools.bench --windows 100 --overlap --threads 4
 ```
 
+On a slow board add `--seconds 300` to stop a run early and report the windows that finished.
+
 Each run prints the time per three-second window, memory and the processor temperature where the board reports one. A window must finish well inside three seconds. The live listener stops when analysis falls 2.8 seconds behind, and it drops the extra passes for a minute after any window above two seconds.
 
 For heat and power, pace the windows as live listening does and run for an hour with the display on. Read power from an inline USB meter.

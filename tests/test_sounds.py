@@ -44,6 +44,25 @@ class GeneratedSoundTests(unittest.TestCase):
         self.assertEqual(analyze.call_count, 5)
         self.assertTrue(all(call.args[3] for call in analyze.call_args_list[1:]))
 
+    def test_benchmark_stops_at_its_time_limit(self):
+        result = (False, None, {}, None)
+        clock = iter(range(0, 10_000, 3))
+        with (
+            patch.object(bench.models, "Model"),
+            patch.object(bench.overlap, "analyze", return_value=result) as analyze,
+            patch.object(bench.time, "monotonic", lambda: next(clock)),
+            patch.object(bench, "memory", return_value=1.0),
+            patch("sys.argv", ["bench", "--windows", "50", "--seconds", "30"]),
+            patch("sys.stdout") as out,
+            patch("sys.stderr"),
+        ):
+            bench.main()
+        self.assertLess(analyze.call_count, 12)
+        self.assertGreater(analyze.call_count, 3)
+        self.assertIn(
+            "Stopped after 30s", "".join(c.args[0] for c in out.write.call_args_list)
+        )
+
     @unittest.skipUnless(FETCHED, "model files not fetched on this machine")
     def test_generated_noise_matches_no_bird_with_the_real_model(self):
         model = models.Model(40.0, -75.0)

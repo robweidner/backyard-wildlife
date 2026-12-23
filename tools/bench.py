@@ -108,6 +108,11 @@ def main():
         action="store_true",
         help="Start one window every three seconds, for heat and power readings",
     )
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        help="Stop early after about this long and report the windows that finished",
+    )
     args = parser.parse_args()
     if args.windows < 2:
         parser.error("Time at least two windows")
@@ -129,6 +134,8 @@ def main():
     shown = set()
     begin = time.monotonic()
     for i in range(args.windows):
+        if args.seconds and i > 1 and time.monotonic() - begin > args.seconds:
+            break
         if args.pace:
             time.sleep(max(0, begin + 3 * i - time.monotonic()))
         name = names[i % len(names)]
@@ -145,6 +152,8 @@ def main():
     median = statistics.median(took)
     p95 = took[int(len(took) * 0.95) - 1]
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    if len(took) < args.windows:
+        print(f"Stopped after {args.seconds:.0f}s with {len(took)} of {args.windows}.")
     print(
         f"windows={len(took)} median={median:.3f}s p95={p95:.3f}s max={took[-1]:.3f}s "
         f"over_{listener.SLOW:.0f}s={sum(t > listener.SLOW for t in took)} "
