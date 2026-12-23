@@ -1,0 +1,72 @@
+"""Generated yard noise against the match rules. The model part runs only on a
+machine where the model files were fetched, so the default checks need no download."""
+
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from backyard import audio, models, overlap
+from tools import bench
+
+FETCHED = all((models.DATA / name).is_file() for name in models.FILES)
+
+
+class GeneratedSoundTests(unittest.TestCase):
+    def test_generated_windows_are_valid_station_input(self):
+        self.assertIn("wind", bench.SOUNDS)
+        self.assertIn("running water", bench.SOUNDS)
+        self.assertIn("television voice", bench.SOUNDS)
+        for name in bench.SOUNDS:
+            pcm = bench.window(name, 3)
+            values = np.frombuffer(pcm, dtype="<i2")
+            self.assertEqual(len(pcm), audio.WINDOW, name)
+            # The listener skips constant and clipped windows before the model.
+            self.assertGreater(int(values.max()), int(values.min()), name)
+            self.assertLess(int(np.abs(values.astype(int)).max()), 32767, name)
+            self.assertTrue(pcm == bench.window(name, 3), name)
+        self.assertFalse(bench.window("wind", 3) == bench.window("wind", 4))
+
+    def test_benchmark_reports_slow_hardware(self):
+        model = unittest.mock.Mock()
+        result = (False, None, {}, None)
+        clock = iter(range(0, 10_000, 3))
+        with (
+            patch.object(bench.models, "Model", return_value=model),
+            patch.object(bench.overlap, "analyze", return_value=result) as analyze,
+            patch.object(bench.time, "monotonic", lambda: next(clock)),
+            patch.object(bench, "memory", return_value=1.0),
+            patch("sys.argv", ["bench", "--windows", "4", "--overlap"]),
+            patch("sys.stdout"),
+            patch("sys.stderr"),
+        ):
+            self.assertEqual(bench.main(), 1)
+        self.assertEqual(analyze.call_count, 5)
+        self.assertTrue(all(call.args[3] for call in analyze.call_args_list[1:]))
+
+    @unittest.skipUnless(FETCHED, "model files not fetched on this machine")
+    def test_generated_noise_matches_no_bird_with_the_real_model(self):
+        model = models.Model(40.0, -75.0)
+        for week in (4, 20, 36):
+            for i, name in enumerate(bench.SOUNDS):
+                for level in (0.02, 0.25, 0.7):
+                    pcm = bench.window(name, week + i, level)
+                    _, winner, birds, animal = overlap.analyze(model, pcm, week)
+                    self.assertEqual((winner, birds, animal), (None, {}, None), name)
+        silent = overlap.analyze(model, bytes(audio.WINDOW), 20)
+        self.assertEqual(silent, (False, None, {}, None))
+        voice = model.score(
+            np.frombuffer(bench.window("television voice", 1), "<i2") / 32768
+        )
+        self.assertTrue(
+            np.isfinite(voice).all() and 0 <= voice.min() <= voice.max() <= 1
+        )
+        self.assertEqual(len(voice), 11725)
+        prior = model.occurrence(20)
+        self.assertGreaterEqual(prior["Cardinalis cardinalis"], overlap.LOCAL)
+        self.assertLess(prior.get("Pica pica", 0), overlap.LOCAL)
+        self.assertNotIn("Homo sapiens", prior)
+
+
+if __name__ == "__main__":
+    unittest.main()

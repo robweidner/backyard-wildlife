@@ -116,7 +116,7 @@ def main():
     mode.add_argument(
         "--fetch-models",
         action="store_true",
-        help="Download BirdNET 2.4 after reviewing its separate terms",
+        help="Download the BirdNET+ V3.0 model files (about 390 MB) after reviewing their terms",
     )
     mode.add_argument(
         "--check",
@@ -146,6 +146,18 @@ def main():
         "--overlap",
         action="store_true",
         help="Check shorter moments inside each window for more birds",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        choices=range(1, 5),
+        default=2,
+        help="Processor threads for the audio model (default 2)",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Print analysis time for every 100 windows to the terminal",
     )
     parser.add_argument(
         "--clips",

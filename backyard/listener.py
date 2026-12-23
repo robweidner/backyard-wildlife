@@ -18,6 +18,9 @@ from pathlib import Path
 from . import audio, models, overlap
 
 DAY = 86400
+# A window arrives every three seconds and capture fails once analysis lags by
+# 2.8 seconds. Above this the extra passes rest so one slow window cannot stop it.
+SLOW = 2.0
 
 
 def week(now):
@@ -140,6 +143,8 @@ class Listener:
         self.dogs = OrderedDict()
         self.matches = overlap.Matches()
         self.hot = False
+        self.rest = 0
+        self.took = []
         self.wide = False
         self.rows = []
         self.animals = []
@@ -276,10 +281,29 @@ class Listener:
             self.prune(stamp)
             self.save()
 
+    def pace(self, seconds, extra, temp):
+        """Drop the extra passes for a minute when one window takes too long."""
+        if self.rest:
+            self.rest -= 1
+        elif extra and seconds > SLOW:
+            self.rest = 20
+        if self.args.timing:
+            self.took.append(seconds)
+            if len(self.took) == 100:
+                took = sorted(self.took)
+                print(
+                    f"timing windows=100 median={took[49]:.2f}s p95={took[94]:.2f}s "
+                    f"max={took[-1]:.2f}s extra={'resting' if self.rest else extra} "
+                    f"temp={temp}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.took = []
+
     def run(self):
         from . import bat_signal
 
-        model = models.Model(self.args.latitude, self.args.longitude)
+        model = models.Model(self.args.latitude, self.args.longitude, self.args.threads)
         overlap.scan(model, bytes(audio.WINDOW), week(time.time()), False)
         self.wide = self.args.bats
         while True:
@@ -303,9 +327,12 @@ class Listener:
                         pcm = bat_signal.bird_pcm(raw) if self.wide else raw
                         temp = temperature()
                         self.hot = temp is not None and temp >= (74 if self.hot else 78)
+                        extra = self.args.overlap and not self.hot and not self.rest
+                        started = time.monotonic()
                         speech, winner, birds, animal = overlap.analyze(
-                            model, pcm, week(utc), self.args.overlap and not self.hot
+                            model, pcm, week(utc), extra
                         )
+                        self.pace(time.monotonic() - started, extra, temp)
                         if speech:
                             with self.lock:
                                 self.fresh = int(utc)

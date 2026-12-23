@@ -1,16 +1,23 @@
-"""Find calls in different parts of one window without counting it twice."""
+"""Find calls in different parts of one window without counting it twice.
+
+Every threshold below is provisional for BirdNET+ V3.0. The values come from one
+clean example recording and synthetic noise, not from labeled yard audio. See
+docs/birdnet3.md before changing them or describing accuracy.
+"""
 
 import math
 
 ANIMALS = {
-    "Dog": "dog",
+    "Canis familiaris": "dog",
     "Sciurus carolinensis": "squirrel",
     "Tamiasciurus hudsonicus": "squirrel",
 }
-
-
-def _bird(label):
-    return " " in label and not label.startswith("Human ") and label not in ANIMALS
+SPEECH = 0.2  # a human score above this rejects the whole window
+HINT = 0.5  # best local bird in the full window, for the temporary cue
+ANIMAL = 0.6  # top label of the full window is a dog or squirrel
+REPEAT = 0.7  # needs a second window 3 to 30 seconds later
+SINGLE = 0.9  # shows at once
+LOCAL = 0.1  # lowest seasonal score, the geo model authors' suggested line
 
 
 def _views(x, overlap):
@@ -33,38 +40,40 @@ def analyze(model, pcm, week_number, overlap=True):
         raise ValueError("Expected three seconds of mono signed 16-bit 48 kHz PCM")
     np = model.np
     x = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
-    human = [i for i, name in enumerate(model.labels) if name.startswith("Human ")]
     best = None
     for view in _views(x, overlap):
-        logits = model.infer(model.audio, view)
-        scores = 1 / (1 + np.exp(-np.clip(logits, -70, 70)))
-        if not np.isfinite(scores).all() or (scores[human] > 0.2).any():
+        scores = model.score(view)
+        if not np.isfinite(scores).all() or (scores[model.human] > SPEECH).any():
             return True, None, {}, None
         if best is None:
-            index = int(scores.argmax())
-            label = model.labels[index]
-            score = float(scores[index])
-            best = scores
+            full = best = scores
         else:
             best = np.maximum(best, scores)
 
-    animal = ANIMALS.get(label) if score >= 0.60 else None
+    top = int(full.argmax())
+    animal = ANIMALS.get(model.labels[top]) if full[top] >= ANIMAL else None
     prior = model.occurrence(week_number)
-    winner = None
-    if score >= 0.5 and _bird(label) and prior.get(label, 0) >= 0.03:
-        winner = (label, score)
-    birds = {}
-    for i in np.flatnonzero(best >= 0.8) if overlap else [index]:
+
+    def local(i):
         name = model.labels[i]
-        value = float(best[i])
-        if value >= 0.8 and _bird(name) and prior.get(name, 0) >= 0.03:
-            birds[name] = value
+        return name in model.birds and prior.get(name, 0) >= LOCAL
+
+    hints = [i for i in np.flatnonzero(full >= HINT) if local(i)]
+    winner = None
+    if hints:
+        i = max(hints, key=lambda i: full[i])
+        winner = (model.labels[i], float(full[i]))
+    birds = {
+        model.labels[i]: float(best[i])
+        for i in np.flatnonzero(best >= REPEAT)
+        if local(i)
+    }
     return False, winner, birds, animal
 
 
 def eligible_primary(winner, birds):
     """Only full-window scores meeting the match floor can authorize replay."""
-    if winner and winner[1] >= 0.8 and winner[0] in birds:
+    if winner and winner[1] >= REPEAT and winner[0] in birds:
         return winner
     return None
 
@@ -102,14 +111,14 @@ class Matches:
         self.last = seconds
         visible = []
         for name, score in birds.items():
-            if not _bird(name) or not 0.8 <= score <= 1:
+            if not REPEAT <= score <= 1:
                 continue
-            if self._repeat(self.display, seconds, name) or score >= 0.95:
+            if self._repeat(self.display, seconds, name) or score >= SINGLE:
                 visible.append(name)
         record = False
         if primary:
             name, score = primary
-            if _bird(name) and 0.8 <= score <= birds.get(name, 0) <= 1:
+            if REPEAT <= score <= birds.get(name, 0) <= 1:
                 record = self._repeat(self.recording, seconds, name)
                 if record and name not in visible:
                     visible.append(name)

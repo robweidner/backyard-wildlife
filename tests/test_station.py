@@ -34,6 +34,8 @@ class StationTests(unittest.TestCase):
             longitude=-75,
             overlap=True,
             bats=False,
+            threads=2,
+            timing=False,
         )
         self.station = listener.Listener(self.args, NAMES, self.root)
         self.station.fresh = self.now
@@ -62,7 +64,7 @@ class StationTests(unittest.TestCase):
         s = self.station
         s.observe(self.now - 3, 0, PCM, None, {A: 0.8}, None, None)
         self.assertEqual(s.snapshot("/matches", self.now)["possible"], self.now - 3)
-        s.observe(self.now, 3, PCM, (A, 0.7), {A: 0.8}, None, None)
+        s.observe(self.now, 3, PCM, (A, 0.69), {A: 0.8}, None, None)
         packet = s.snapshot("/matches", self.now)
         self.assertNotIn("possible", packet)
         self.assertEqual(packet["background"], [[self.now, A]])
@@ -205,7 +207,7 @@ class StationTests(unittest.TestCase):
             yield 100, self.now - 3, PCM
             yield 103, self.now, PCM
 
-        result = (False, (A, 0.9), {A: 0.9, B: 0.89}, None)
+        result = (False, (A, 0.89), {A: 0.89, B: 0.88}, None)
         with (
             patch.object(models, "Model", return_value=model),
             patch.object(listener, "frames", samples),
@@ -218,6 +220,46 @@ class StationTests(unittest.TestCase):
         )
         packet = self.station.snapshot("/matches", self.now)
         self.assertEqual([r[1] for r in packet["events"]], [A, B])
+
+    def test_slow_windows_rest_the_extra_passes(self):
+        s = self.station
+        s.pace(listener.SLOW, True, 60)
+        self.assertEqual(s.rest, 0)
+        s.pace(listener.SLOW + 0.01, False, 60)  # one pass cannot be shortened
+        self.assertEqual(s.rest, 0)
+        s.pace(listener.SLOW + 0.01, True, 60)
+        self.assertEqual(s.rest, 20)
+        s.rest = 1
+
+        def samples(*_):
+            for i in range(3):
+                yield 100 + i * 3, self.now + i * 3, PCM
+
+        result = (False, None, {}, None)
+        with (
+            patch.object(models, "Model", return_value=SimpleNamespace(np=np)),
+            patch.object(listener, "frames", samples),
+            patch.object(listener.overlap, "analyze", return_value=result) as scan,
+            patch.object(listener, "temperature", return_value=None),
+        ):
+            s.run()
+        self.assertEqual(
+            [call.args[-1] for call in scan.call_args_list], [False, False, True, True]
+        )
+
+    def test_timing_summary_goes_to_the_terminal_only_on_request(self):
+        s = self.station
+        with patch("sys.stderr", new=io.StringIO()) as output:
+            for _ in range(100):
+                s.pace(0.5, False, 61.5)
+            self.assertEqual(output.getvalue(), "")
+            self.args.timing = True
+            for i in range(100):
+                s.pace(0.5 + i / 100, False, 61.5)
+            line = output.getvalue()
+        self.assertEqual(line.count("\n"), 1)
+        self.assertIn("windows=100 median=0.99s p95=1.44s max=1.49s", line)
+        self.assertFalse(s.history.exists())
 
     def test_session_lock_prevents_double_capture(self):
         with (
@@ -232,8 +274,9 @@ class StationTests(unittest.TestCase):
     def test_wrong_model_digest_is_rejected(self):
         fake = self.root / "model"
         fake.write_bytes(b"wrong")
-        with self.assertRaises(ValueError):
-            models.verify("Model_FP16.tflite", fake)
+        for name in models.FILES:
+            with self.assertRaises(ValueError):
+                models.verify(name, fake)
 
     def test_weather_is_an_authenticated_opt_in(self):
         with patch("backyard.weather.Weather") as provider:

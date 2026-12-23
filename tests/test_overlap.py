@@ -12,41 +12,65 @@ C = "Pica pica"
 FRAME = b"\x00\x10" * 72000 + b"\x00\x20" * 72000
 
 
+FROG = "Lithobates catesbeianus"
+
+
 def model(*scores):
     return SimpleNamespace(
         np=np,
-        audio=object(),
-        labels=[A, B, C, "Human vocal", "Dog", "Sciurus carolinensis", "Engine"],
-        infer=Mock(side_effect=[np.array(row, dtype=np.float32) for row in scores]),
-        occurrence=Mock(return_value={A: 0.03, B: 0.7, C: 0.0299}),
+        labels=[A, B, C, "Homo sapiens", "Canis familiaris", "Sciurus carolinensis"]
+        + ["Engine", FROG],
+        birds={A, B, C},
+        human=[3],
+        score=Mock(side_effect=[np.array(row, dtype=np.float32) for row in scores]),
+        occurrence=Mock(return_value={A: 0.1, B: 0.7, C: 0.0999}),
     )
 
 
-FULL = [2, -4, -5, -5, -5, -5, -5]
-FIRST = [4, 2, 6, -5, -5, -5, -5]
-SECOND = [-4, 5, -4, -5, -5, -5, -5]
+def row(**scores):
+    order = {"a": 0, "b": 1, "c": 2, "human": 3, "dog": 4, "squirrel": 5}
+    order |= {"engine": 6, "frog": 7}
+    values = [0.01] * 8
+    for name, value in scores.items():
+        values[order[name]] = value
+    return values
+
+
+FULL = row(a=0.88)
+FIRST = row(a=0.98, b=0.75, c=0.99)
+SECOND = row(b=0.93)
 
 
 class OverlapTests(unittest.TestCase):
     def test_possible_winner_has_its_own_floor_and_region_filter(self):
-        for index, logit, expected in (
-            (0, 0, (A, 0.5)),
-            (0, -0.01, None),
-            (2, 2, None),  # uncommon in the current week and region
-            (3, 2, None),  # speech
-            (4, 2, None),  # dog
-            (5, 2, None),  # squirrel
-            (6, 2, None),  # engine
+        for scores, expected in (
+            (row(a=0.5), (A, 0.5)),
+            (row(a=0.4999), None),
+            (row(c=0.9), None),  # uncommon in the current week and region
+            (row(human=0.9), None),
+            (row(dog=0.9), None),
+            (row(squirrel=0.9), None),
+            (row(engine=0.9), None),
+            (row(frog=0.9), None),  # the model also knows animals that are not birds
+            (row(engine=0.95, a=0.6), (A, 0.6)),  # a louder machine hides no bird
         ):
-            with self.subTest(index=index, logit=logit):
-                scores = [-5] * 7
-                scores[index] = logit
+            with self.subTest(scores=scores):
                 engine = model(scores)
                 _, winner, birds, _ = analyze(engine, FRAME, 1, False)
-                self.assertEqual(winner, expected)
+                if expected is None:
+                    self.assertIsNone(winner)
+                else:
+                    self.assertEqual(winner[0], expected[0])
+                    self.assertAlmostEqual(winner[1], expected[1], places=6)
                 self.assertFalse(birds)
-                self.assertEqual(engine.infer.call_count, 1)
+                self.assertEqual(engine.score.call_count, 1)
                 self.assertIsNone(scan(model(scores), FRAME, 1, False)[1])
+
+    def test_scores_are_used_as_they_come_from_the_model(self):
+        # BirdNET+ V3.0 returns scores from 0 to 1. A second sigmoid would turn
+        # every class into at least 0.5.
+        _, winner, birds, animal = analyze(model(row()), FRAME, 1, False)
+        self.assertEqual((winner, birds, animal), (None, {}, None))
 
     def test_independent_scores_in_one_window(self):
         engine = model(FULL, FIRST, SECOND)
@@ -54,12 +78,12 @@ class OverlapTests(unittest.TestCase):
         self.assertFalse(speech)
         self.assertIsNone(animal)
         self.assertEqual(primary[0], A)
-        self.assertAlmostEqual(primary[1], 0.880797, places=6)
+        self.assertAlmostEqual(primary[1], 0.88, places=6)
         self.assertEqual(set(birds), {A, B})
-        self.assertAlmostEqual(birds[A], 0.982014, places=6)
-        self.assertAlmostEqual(birds[B], 0.993307, places=6)
+        self.assertAlmostEqual(birds[A], 0.98, places=6)
+        self.assertAlmostEqual(birds[B], 0.93, places=6)
         engine.occurrence.assert_called_once_with(12)
-        original, left, right = [c.args[1] for c in engine.infer.call_args_list]
+        original, left, right = [c.args[0] for c in engine.score.call_args_list]
         np.testing.assert_array_equal(original, left + right)
         self.assertTrue((left[:72000] == 0.125).all())
         self.assertTrue((right[72000:] == 0.25).all())
@@ -68,40 +92,50 @@ class OverlapTests(unittest.TestCase):
         self.assertEqual(set(visible), {A, B})
         self.assertFalse(record)
 
+    def test_one_pass_keeps_every_local_bird_above_the_floor(self):
+        engine = model(row(a=0.7, b=0.75, c=0.99, frog=0.99))
+        _, primary, birds, _ = scan(engine, FRAME, 3, False)
+        self.assertEqual(primary[0], B)
+        self.assertEqual(set(birds), {A, B})
+        self.assertEqual(scan(model(row(a=0.6999)), FRAME, 3, False)[1:3], (None, {}))
+
     def test_speech_in_any_view_suppresses_everything(self):
         for n in range(3):
             rows = [FULL, FIRST, SECOND]
-            rows[n] = [2, 3, -5, -1, 5, -5, -5]
+            rows[n] = row(a=0.9, b=0.95, human=0.21, dog=0.99)
             engine = model(*rows)
             self.assertEqual(scan(engine, FRAME, 12), (True, None, {}, None))
-            self.assertEqual(engine.infer.call_count, n + 1)
+            self.assertEqual(engine.score.call_count, n + 1)
             engine.occurrence.assert_not_called()
+        quiet = model(row(a=0.9, human=0.2))
+        self.assertFalse(scan(quiet, FRAME, 12, False)[0])
 
-    def test_single_pass_rejects_an_ineligible_winner(self):
-        engine = model(FIRST)
-        self.assertEqual(scan(engine, FRAME, 2, False), (False, None, {}, None))
-        self.assertEqual(engine.infer.call_count, 1)
+    def test_invalid_scores_reject_the_window(self):
+        engine = model(row(a=float("nan")))
+        self.assertEqual(scan(engine, FRAME, 2, False), (True, None, {}, None))
         with self.assertRaises(ValueError):
-            scan(engine, FRAME[1:], 2)
+            scan(model(FULL), FRAME[1:], 2)
 
     def test_only_original_winner_can_mark_an_animal(self):
-        dog = [-4, -4, -5, -5, 5, -5, -5]
-        squirrel = [-4, -4, -5, -5, -5, 4, -5]
-        for row, expected in [(dog, "dog"), (squirrel, "squirrel"), (FULL, None)]:
-            _, _, birds, animal = scan(model(row, dog, squirrel), FRAME, 1)
+        dog = row(dog=0.99)
+        squirrel = row(squirrel=0.98)
+        for first, expected in [(dog, "dog"), (squirrel, "squirrel"), (FULL, None)]:
+            _, _, birds, animal = scan(model(first, dog, squirrel), FRAME, 1)
             self.assertEqual(animal, expected)
             self.assertEqual(set(birds), {A} if expected is None else set())
+        for scores in (row(dog=0.5999), row(dog=0.7, engine=0.8)):
+            self.assertIsNone(scan(model(scores), FRAME, 1, False)[3])
 
     def test_quiet_full_window_has_no_primary(self):
-        weak = [1, -4, -5, -5, -5, -5, -5]
+        weak = row(a=0.69)
         _, primary, birds, _ = scan(model(weak, FIRST, SECOND), FRAME, 1)
         self.assertIsNone(primary)
         self.assertEqual(set(birds), {A, B})
 
     def test_exact_thresholds_only_and_two_separate_windows(self):
         state = Matches()
-        primary = (A, 0.8)
-        birds = {A: 0.8, B: 0.949999, C: 0.799999}
+        primary = (A, 0.7)
+        birds = {A: 0.7, B: 0.899999, C: 0.699999}
         self.assertEqual(state.observe(1, primary, birds), ([], False))
         self.assertEqual(state.observe(1, primary, birds), ([], False))
         self.assertEqual(state.observe(3.99, primary, birds), ([], False))
@@ -113,7 +147,7 @@ class OverlapTests(unittest.TestCase):
 
     def test_secondary_hits_never_authorize_replay(self):
         state = Matches()
-        self.assertEqual(state.observe(0, None, {A: 0.95}), ([A], False))
+        self.assertEqual(state.observe(0, None, {A: 0.9}), ([A], False))
         self.assertEqual(state.observe(3, (A, 0.8), {A: 0.8}), ([A], False))
         self.assertEqual(state.observe(6, (A, 0.9), {A: 0.9}), ([A], True))
         self.assertEqual(Matches().observe(9, (A, 0.8), {A: 0.8}), ([], False))
