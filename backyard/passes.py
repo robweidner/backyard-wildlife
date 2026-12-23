@@ -25,6 +25,7 @@ FAILURES = 20
 CLOSED = 600
 DEVICES = 20
 NONCES = 8  # unused proofs one sender may hold
+SENDERS = 256  # remembered for failed owner pairing
 
 
 class Refusal(Exception):
@@ -71,8 +72,9 @@ class Passes:
         self._lock = threading.RLock()
         self._nonces = OrderedDict()  # nonce: (sender, deadline)
         self._join = None  # [code, deadline, tries]
-        self._failed = []
-        self._closed = 0
+        # Failed eight-digit codes, from anywhere, and failed owner pairing.
+        self._codes = [[], 0]  # times, closed until
+        self._senders = OrderedDict()  # sender: the same
         self.new_card = None
         card = read_private(folder / "card.code", 64)
         if card is None:
@@ -194,19 +196,26 @@ class Passes:
 
     # Proofs and codes.
 
-    def _open(self):
-        wait = self._closed - self._clock()
+    # The eight-digit code is short, so all senders share one limit for it. The
+    # card code has 80 random bits: no number of tries over a network finds it.
+    # Its limit is only there to keep one sender quiet, so it is per sender and
+    # never applies to an owner's pass.
+
+    def _open(self, limit):
+        wait = limit[1] - self._clock()
         if wait > 0:
             raise Refusal(429, "slow_down", max(1, round(wait)))
 
-    def _fail(self):
+    def _fail(self, limit):
         now = self._clock()
-        self._failed = [t for t in self._failed if now - t < 3600] + [now]
-        if len(self._failed) >= FAILURES:
-            self._closed, self._failed = now + CLOSED, []
+        limit[0] = [t for t in limit[0] if now - t < 3600] + [now]
+        if len(limit[0]) >= FAILURES:
+            limit[:] = [], now + CLOSED
         raise Refusal(401, "bad_proof")
 
-    def challenge(self, sender):
+    def challenge(self, sender, device=None):
+        """A nonce. Those of a paired owner are out of reach of other senders."""
+        sender = sender if device is None else ("owner", device)
         with self._lock:
             now = self._clock()
             for nonce, (_, deadline) in list(self._nonces.items()):
@@ -215,21 +224,31 @@ class Passes:
             mine = [n for n, (who, _) in self._nonces.items() if who == sender]
             for nonce in mine[: max(0, len(mine) + 1 - NONCES)]:
                 del self._nonces[nonce]
-            while len(self._nonces) >= 512:
-                self._nonces.popitem(last=False)
+            others = [n for n, (who, _) in self._nonces.items() if type(who) is str]
+            for nonce in others[: max(0, len(others) + 1 - 512)]:
+                del self._nonces[nonce]
             nonce = secrets.token_hex(16)
             self._nonces[nonce] = (sender, now + NONCE)
             return nonce
 
-    def prove(self, action, arg, nonce, given):
-        """Accept a proof once, for exactly this action and value."""
+    def prove(self, action, arg, nonce, given, sender, owner):
+        """Accept a proof once, for exactly this action and value.
+
+        With an owner's pass a right proof is accepted whatever others did.
+        """
         with self._lock:
-            self._open()
+            limit = [[], 0] if owner else self._senders.get(sender, [[], 0])
+            self._open(limit)
             _, deadline = self._nonces.pop(nonce, (None, 0))
             expected = proof(self._card, action, nonce, arg)
             good = hmac.compare_digest(expected, given)
             if not good or deadline <= self._clock():
-                self._fail()
+                if not owner:
+                    self._senders[sender] = limit
+                    self._senders.move_to_end(sender)
+                    while len(self._senders) > SENDERS:
+                        self._senders.popitem(last=False)
+                self._fail(limit)
 
     def pair_owner(self, name, replaces=None):
         with self._lock:
@@ -245,17 +264,17 @@ class Passes:
 
     def pair_viewer(self, code, name, replaces=None):
         with self._lock:
-            self._open()
+            self._open(self._codes)
             label(name)
             if self._join and self._join[1] <= self._clock():
                 self._join = None
             if not self._join:
-                self._fail()
+                self._fail(self._codes)
             if not hmac.compare_digest(self._join[0], code):
                 self._join[2] += 1
                 if self._join[2] >= TRIES:
                     self._join = None
-                self._fail()
+                self._fail(self._codes)
             token = self._add(name, "viewer", replaces)
             self._join = None
             return token

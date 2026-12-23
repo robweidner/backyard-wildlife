@@ -5,6 +5,7 @@ docs/protocol.md lists, and it has its own limits so a stuck phone cannot hold u
 the listener. Home traffic is plain HTTP, so a pass alone can never change anything.
 """
 
+import http.client
 import ipaddress
 import json
 import re
@@ -18,10 +19,14 @@ from .passes import LIFE, Passes, Refusal
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 PORT = 8780
-CONNECTIONS = 16
+CONNECTIONS = 24
+EACH = 8  # from one device, a little more than a browser opens at once
 SECONDS = 10
+HEAD = 8192  # the request line and every header together
 BODY = 2048
 PLAYBACK = 8  # a three-second clip, with time to load and fade from the room
+PAUSES = 24  # how much of any minute home screens can pause matching
+tick = time.monotonic
 NETWORKS = [
     ipaddress.ip_network(n)
     for n in (
@@ -103,7 +108,8 @@ class Door(ThreadingHTTPServer):
         self.files = page_files()
         self.name = f"yardchorus-{self.passes.name}.local"
         self.names = {self.name, socket.gethostname().lower() + ".local"}
-        self.busy = {}  # socket: [opened, still waiting for the request]
+        self.busy = {}  # socket: [opened, still waiting for the request, sender]
+        self.pauses = []  # when matching was paused, as [start, end]
         self.gate = threading.Lock()
         sightings.keep_clips("home", self.passes.choice("home_clips"))
         super().__init__(address, Handler)
@@ -120,15 +126,18 @@ class Door(ThreadingHTTPServer):
             pass
 
     def process_request(self, request, client_address):
+        sender = client_address[0]
         with self.gate:
-            if len(self.busy) >= CONNECTIONS:
-                # Give up the oldest one that has not even asked for anything yet.
-                waiting = [r for r, (_, idle) in self.busy.items() if idle]
-                if not waiting:
-                    return self.shutdown_request(request)
-                self._cut(waiting[0])
-                del self.busy[waiting[0]]
-            self.busy[request] = [time.monotonic(), True]
+            for same, most in ((True, EACH), (False, CONNECTIONS)):
+                held = [r for r, b in self.busy.items() if not same or b[2] == sender]
+                if len(held) >= most:
+                    # Give up the oldest that has not even asked for anything yet.
+                    waiting = [r for r in held if self.busy[r][1]]
+                    if not waiting:
+                        return self.shutdown_request(request)
+                    self._cut(waiting[0])
+                    del self.busy[waiting[0]]
+            self.busy[request] = [time.monotonic(), True, sender]
         try:
             super().process_request(request, client_address)
         except RuntimeError:  # no more threads
@@ -147,19 +156,68 @@ class Door(ThreadingHTTPServer):
     def service_actions(self):
         """End every connection after its time, however slowly it is still moving."""
         with self.gate:
-            for request, (opened, _) in list(self.busy.items()):
+            for request, (opened, *_) in list(self.busy.items()):
                 if time.monotonic() - opened > SECONDS:
                     self._cut(request)
                     self.busy.pop(request, None)
 
+    def pause(self):
+        """Pause matching while a sound plays, for a part of each minute at most."""
+        with self.gate:
+            now = tick()
+            self.pauses = [p for p in self.pauses if p[1] > now - 60]
+
+            def used(start):
+                """Paused seconds in the minute that ends with a sound from start."""
+                end = start + PLAYBACK
+                last = max([start, *(b for _, b in self.pauses)])
+                before = (min(b, end) - max(a, end - 60) for a, b in self.pauses)
+                return sum(max(0, s) for s in before) + max(0, end - last)
+
+            wait = next(s for s in range(61) if used(now + s) <= PAUSES)
+            if wait:
+                raise Refusal(429, "slow_down", wait)
+            last = max([now, *(b for _, b in self.pauses)])
+            if last < now + PLAYBACK:
+                self.pauses.append([last, now + PLAYBACK])
+        self.sightings.guard(PLAYBACK)
+
     def handle_error(self, request, client_address):
         """Never print addresses or requests."""
+
+
+class Head:
+    """Reads a request, but only so much of its first line and headers."""
+
+    def __init__(self, stream):
+        self._stream, self._left = stream, HEAD
+
+    def readline(self, size):
+        line = self._stream.readline(min(size, self._left + 1))
+        self._left -= len(line)
+        if self._left < 0:
+            raise http.client.LineTooLong("request")
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "station"
     sys_version = ""
     timeout = SECONDS
+
+    def setup(self):
+        super().setup()
+        self.rfile = Head(self.rfile)
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except http.client.LineTooLong:  # already in the first line
+            self.requestline = self.request_version = self.command = ""
+            self.send_error(414)
 
     def log_message(self, *args):
         pass
@@ -327,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
             if clip is None:
                 raise Refusal(404, "not_found")
             if server.passes.choice("near_screen"):
-                server.sightings.guard(PLAYBACK)
+                server.pause()
             return self.respond(200, clip, "audio/wav")
         if self.path == "/v1/settings":
             self.device("owner")
@@ -361,7 +419,11 @@ class Handler(BaseHTTPRequestHandler):
                 or "Transfer-Encoding" in self.headers
             ):
                 raise Refusal(400, "bad_request")
-            nonce = passes.challenge(self.client_address[0])
+            device, _ = passes.check(self.token())
+            owner = device and device["role"] == "owner"
+            nonce = passes.challenge(
+                self.client_address[0], device["device"] if owner else None
+            )
             return self.reply({"nonce": nonce, "expires_s": 60})
         if self.path == "/v1/pair":
             ask = self.body({"code": r"[0-9]{8}", "label": r"[^\0]{1,40}"})
@@ -383,7 +445,14 @@ class Handler(BaseHTTPRequestHandler):
         )
         action, arg = ask["action"], ask["arg"]
         device = None if action == "pair-owner" else self.device("owner")
-        passes.prove(action, arg, ask["nonce"], ask["proof"])
+        passes.prove(
+            action,
+            arg,
+            ask["nonce"],
+            ask["proof"],
+            sender=self.client_address[0],
+            owner=device is not None,
+        )
         if action == "pair-owner":
             token = passes.pair_owner(arg, self.replaces())
             return self.respond(204, cookie=(token, LIFE))

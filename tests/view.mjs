@@ -245,6 +245,7 @@ function box() {
     if (url.pathname.startsWith("/v1/clips/")) {
       state.clips++;
       await state.hold;
+      if (state.busy) return fail(429, "slow_down", 20);
       return { body: state.clip, contentType: "audio/wav" };
     }
     return fail(404, "not_found");
@@ -349,6 +350,9 @@ try {
     await t.page.clock.runFor(5100);
     await t.press(t.button("Play Northern Cardinal", false));
     await expect(t.page.locator(".sound")).toHaveText("The sound could not be played.");
+    station.busy = true;
+    await t.press(t.button("Play sound"));
+    await expect(t.page.locator(".sound")).toContainText("Wait a moment");
     await t.close();
   });
 

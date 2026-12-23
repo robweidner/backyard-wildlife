@@ -256,7 +256,11 @@ export function watch(root, source) {
       if (error.status === 401) return lose(error);
       if (picked === id)
         sound.textContent =
-          error.status === 404 ? "This sound has been removed." : "The sound could not be played.";
+          error.status === 404
+            ? "This sound has been removed."
+            : error.status === 429
+              ? "Too many sounds in a short time. Wait a moment, then try again."
+              : "The sound could not be played.";
     } finally {
       if (wanted === id) wanted = null;
       draw();

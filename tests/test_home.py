@@ -236,6 +236,81 @@ class HomeTests(unittest.TestCase):
             len(self.ask("GET", "/v1/settings", cookie=owner)[1]["devices"]), 2
         )
 
+    def test_strangers_cannot_block_the_owner(self):
+        owner = self.owner()
+        for _ in range(25):
+            self.act("pair-owner", "Stranger", card="0" * 16)
+            self.ask("POST", "/v1/pair", {"v": 1, "code": "00000000", "label": "x"})
+        self.assertEqual(
+            self.code(self.act("pair-owner", "Stranger")), (429, "slow_down")
+        )
+        for action, arg in (
+            ("home-clips", "off"), ("share", "off"), ("share-erase", ""),
+            ("remove-device", "1"),
+        ):  # fmt: skip
+            with self.subTest(action):
+                self.assertEqual(self.act(action, arg, owner)[0], 204)
+
+    def test_screens_can_pause_matching_for_part_of_each_minute_only(self):
+        owner = self.owner()
+        self.act("home-clips", "on", owner)
+        self.act("near-screen", "on", owner)
+        viewers = [self.viewer(owner) for _ in range(2)]
+        guard, tick = [], [1000.0]
+        self.sightings.guard = lambda seconds: guard.append(
+            (tick[0], tick[0] + seconds)
+        )
+        played = 0
+        with patch.object(home, "tick", lambda: tick[0]):
+            for i in range(300):  # five minutes, one request a second
+                reply = self.ask("GET", "/v1/clips/" + ID, cookie=viewers[i % 2])
+                if reply[0] == 200:
+                    played += 1
+                else:
+                    self.assertEqual(self.code(reply), (429, "slow_down"))
+                tick[0] += 1
+        self.assertGreater(played, 10)
+        for start in range(1000, 1240):
+            paused = sum(
+                any(a <= t < b for a, b in guard) for t in range(start, start + 60)
+            )
+            self.assertLessEqual(paused, home.PAUSES)
+
+    def test_one_device_cannot_take_every_place(self):
+        owner = self.owner()
+        door = self.box._door
+        held = []
+        try:
+            for _ in range(home.CONNECTIONS + 4):
+                s = socket.create_connection(("127.0.0.1", self.box.port), timeout=5)
+                held.append(s)
+            time.sleep(0.2)
+            with door.gate:
+                for entry in door.busy.values():
+                    entry[1] = False  # as if each were loading a large photo
+            self.assertLessEqual(len(door.busy), home.EACH)
+            self.assertLess(home.EACH * 2, home.CONNECTIONS)
+            with patch.object(home, "EACH", home.EACH + 1):  # as another device
+                self.assertEqual(self.ask("GET", "/v1/feed", cookie=owner)[0], 200)
+        finally:
+            for s in held:
+                s.close()
+
+    def test_headers_are_limited_in_total(self):
+        self.assertEqual(self.ask("GET", "/v1/status", X_Fill="x" * 4000)[0], 200)
+        for size in (400, 4000):  # in one line and over many lines
+            with self.subTest(size):
+                fill = {f"X_{i}": "x" * size for i in range(12000 // size)}
+                try:
+                    reply = self.ask("GET", "/v1/status", **fill)
+                except OSError:
+                    continue  # refused before everything was sent
+                self.assertEqual(self.code(reply), (400, "bad_request"))
+        with self.assertRaises(http.client.LineTooLong):
+            head = home.Head(io.BytesIO(b"x" * 100000))
+            head.readline(65537)
+        self.assertLessEqual(head.tell(), home.HEAD + 1)
+
     def test_a_copied_proof_is_useless(self):
         owner = self.owner()
         nonce = self.ask("POST", "/v1/challenge")[1]["nonce"]
@@ -560,9 +635,9 @@ class HomeTests(unittest.TestCase):
             for _ in range(5):
                 results.append(self.ask("GET", "/v1/feed", cookie=owner)[0])
 
-        threads = [threading.Thread(target=look) for _ in range(8)]
+        threads = [threading.Thread(target=look) for _ in range(6)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(results, [200] * 40)
+        self.assertEqual(results, [200] * 30)

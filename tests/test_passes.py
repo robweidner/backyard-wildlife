@@ -36,7 +36,11 @@ class PassTests(unittest.TestCase):
         given = proof(tidy(self.p.new_card), "near-screen", nonce, "on")
         ask = {"action": "near-screen", "arg": "on", "nonce": nonce, "given": given}
         ask |= wrong
+        ask |= {"sender": "a", "owner": True} | wrong
         return self.p.prove(**ask)
+
+    def send(self, *ask):
+        self.p.prove(*ask, sender="a", owner=True)
 
     def test_published_proof(self):
         code = tidy("yc7k-3m9q T2RV-8xhd")
@@ -65,8 +69,8 @@ class PassTests(unittest.TestCase):
     def test_a_proof_works_once_for_one_action_and_value(self):
         nonce = self.p.challenge("a")
         given = proof(self.p._card, "near-screen", nonce, "on")
-        self.p.prove("near-screen", "on", nonce, given)
-        self.refused(401, "bad_proof", self.p.prove, "near-screen", "on", nonce, given)
+        self.send("near-screen", "on", nonce, given)
+        self.refused(401, "bad_proof", self.send, "near-screen", "on", nonce, given)
         for wrong in (
             {"action": "home-clips"},
             {"arg": "off"},
@@ -78,14 +82,14 @@ class PassTests(unittest.TestCase):
         # A wrong try also uses up its nonce.
         nonce = self.p.challenge("a")
         given = proof(self.p._card, "share", nonce, "on")
-        self.refused(401, "bad_proof", self.p.prove, "share", "off", nonce, given)
-        self.refused(401, "bad_proof", self.p.prove, "share", "on", nonce, given)
+        self.refused(401, "bad_proof", self.send, "share", "off", nonce, given)
+        self.refused(401, "bad_proof", self.send, "share", "on", nonce, given)
 
     def test_late_proof(self):
         nonce = self.p.challenge("a")
         given = proof(self.p._card, "share", nonce, "on")
         self.tick += 60
-        self.refused(401, "bad_proof", self.p.prove, "share", "on", nonce, given)
+        self.refused(401, "bad_proof", self.send, "share", "on", nonce, given)
 
     def test_one_sender_cannot_use_up_the_nonces(self):
         mine = self.p.challenge("me")
@@ -113,30 +117,53 @@ class PassTests(unittest.TestCase):
         self.tick += 600
         self.refused(401, "bad_proof", self.p.pair_viewer, code, "x")
 
-    def test_twenty_failures_close_changes_but_not_viewing(self):
+    def test_twenty_wrong_codes_close_only_the_codes(self):
         token = self.p.pair_owner("Phone")
-        for i in range(20):
-            if i % 2:
-                with self.assertRaises(Refusal):
-                    self.proved(given="0" * 64)
-            else:
-                self.refused(401, "bad_proof", self.p.pair_viewer, "00000000", "x")
+        for _ in range(20):
+            self.refused(401, "bad_proof", self.p.pair_viewer, "00000000", "x")
         code = self.p.add_viewer()
         closed = self.refused(429, "slow_down", self.p.pair_viewer, code, "x")
         self.assertEqual(closed.wait, 600)
-        self.refused(429, "slow_down", self.proved)
+        self.proved()  # the owner can still change everything
+        self.proved(owner=False)
         self.assertEqual(self.p.check(token)[0]["label"], "Phone")
         self.tick += 599
-        self.refused(429, "slow_down", self.proved)
+        self.refused(429, "slow_down", self.p.pair_viewer, code, "x")
         self.tick += 1
-        self.proved()
+        self.refused(401, "bad_proof", self.p.pair_viewer, code, "x")  # too old by now
+        self.p.pair_viewer(self.p.add_viewer(), "x")
+
+    def test_wrong_owner_proofs_close_only_their_sender(self):
+        for _ in range(20):
+            self.refused(
+                401, "bad_proof",
+                lambda: self.proved(given="0" * 64, owner=False, sender="b"),
+            )  # fmt: skip
+        self.refused(429, "slow_down", lambda: self.proved(owner=False, sender="b"))
+        self.proved(owner=False, sender="c")
+        self.proved(sender="b")  # an owner pass with a right proof always works
+        self.p.pair_viewer(self.p.add_viewer(), "x")
+        self.tick += 600
+        self.proved(owner=False, sender="b")
+        # Many senders cannot fill the memory.
+        for i in range(1000):
+            with self.assertRaises(Refusal):
+                self.proved(given="0" * 64, owner=False, sender=f"s{i}")
+        self.assertLessEqual(len(self.p._senders), 256)
+
+    def test_many_senders_cannot_push_out_an_owners_nonce(self):
+        nonce = self.p.challenge("a", 1)
+        for i in range(600):
+            self.p.challenge(f"10.0.{i // 250}.{i % 250}")
+        given = proof(self.p._card, "share", nonce, "off")
+        self.p.prove("share", "off", nonce, given, sender="a", owner=True)
 
     def test_failures_are_counted_over_one_hour(self):
         for _ in range(3):
             for _ in range(19):
                 self.refused(401, "bad_proof", self.p.pair_viewer, "00000000", "x")
             self.tick += 3600
-        self.proved()
+        self.p.pair_viewer(self.p.add_viewer(), "x")
 
     def test_passes_survive_a_restart_and_end_after_ninety_days(self):
         token = self.p.pair_owner("Phone")

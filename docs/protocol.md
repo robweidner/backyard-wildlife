@@ -138,7 +138,14 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 **A pass** is 32 random bytes in a cookie named `yc_pass` with `HttpOnly`, `SameSite=Strict`, `Path=/` and a 90-day life. The station stores only its SHA-256 hash. It renews the 90 days when the pass is used. Passes survive a restart.
 
-**Limits.** An eight-digit code ends after 5 wrong tries. After 20 failed proofs or codes in an hour from any devices, pairing and changes close for 10 minutes. Viewing continues. At most 20 devices can be paired.
+**Limits.**
+
+- An eight-digit code ends after 5 wrong tries. After 20 wrong codes in an hour from any devices, `POST /v1/pair` closes for 10 minutes. Nothing else closes.
+- After 20 wrong `pair-owner` proofs in an hour from one sender, `pair-owner` closes for that sender for 10 minutes.
+- The station must accept a right proof that comes with an owner pass, whatever other devices have sent. A device with an owner pass keeps its nonces even when others ask for many.
+- These limits do not protect the card code. It has 80 random bits, so guessing it over a network is not practical at any speed the station can answer. That holds only while the code is made with a secure random source and never chosen by a person.
+- At most 20 devices can be paired.
+- One device cannot hold every connection. A request line and its headers may have 8 KB together.
 
 ### Requests
 
@@ -176,7 +183,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `remove-device` | Device number from the settings | Ends that pass |
 | `remove-all` | empty | Ends every pass, including this one |
 | `home-clips` | `on` or `off` | Lets paired devices play clips at home |
-| `near-screen` | `on` or `off` | Pauses matching while a home clip plays. For a screen the microphone can hear. |
+| `near-screen` | `on` or `off` | Pauses matching while a home clip plays. For a screen the microphone can hear. Clips pause matching for at most 24 seconds of any minute. After that the station answers `slow_down` for clips. |
 | `share` | `on` or `off` | Starts or stops cloud sharing. `on` returns the link code below. |
 | `share-confirm` | The `station_id` | Accepts the account that linked the station |
 | `share-clips` | The version of the consent text shown, or `off` | Lets the station upload clips |
