@@ -65,6 +65,78 @@ class Demo:
         """The demo has no microphone to guard against the browser's tone."""
 
 
+@contextmanager
+def doors(args, sightings, folder):
+    """Open home viewing and sharing if asked. Neither may stop the station."""
+    opened = []
+    share = None
+
+    def attempt(what, action):
+        try:
+            return action()
+        except Exception as exc:
+            print(
+                f"{what} is unavailable ({type(exc).__name__}: {exc})", file=sys.stderr
+            )
+            return None
+
+    def start_share():
+        from .share import Share
+
+        fast = {"every": 1, "idle": 5, "retry": 1, "local": True} if args.fast else {}
+        made = Share(sightings, folder, args.share_url, **fast)
+        made.start()
+        opened.append(made)
+        return made
+
+    def start_home():
+        from . import home
+
+        door = home.start(sightings, folder, share, args.home_port)
+        opened.append(door)
+        print("Home viewing is open on this network at", door.url, flush=True)
+        if door.new_card and sys.stdout.isatty():
+            print("Card code, shown once:", door.new_card, flush=True)
+        elif door.new_card:
+            print("The new card code is in", folder / "card.code", flush=True)
+
+    if sightings is not None:
+        if args.share_url:
+            share = attempt("Sharing", start_share)
+        if args.home:
+            attempt("Home viewing", start_home)
+    try:
+        yield
+    finally:
+        for item in reversed(opened):
+            attempt("Closing", item.close)
+
+
+def make_sightings(args, names, folder):
+    """None when nobody asked for them or they cannot be prepared."""
+    if not (args.home or args.share_url or args.simulate):
+        return None
+    try:
+        from .sightings import HOLD, MODEL, Sightings
+
+        return Sightings(
+            folder,
+            names,
+            args.name,
+            app=(WEB.parent / "VERSION").read_text().strip(),
+            model="simulated" if args.simulate else MODEL,
+            paused=(folder / "PAUSE").exists,
+            clock_ok=(lambda: True) if args.simulate else None,
+            hold=5 if args.fast else HOLD,
+        )
+    except Exception as exc:
+        print(
+            f"Home viewing and sharing are unavailable ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+        return None
+
+
 def check(names):
     files = static_files()
     for name in (
@@ -90,9 +162,10 @@ def check(names):
     for photo in photos:
         if files["/guide/" + photo].read_bytes()[:2] != b"\xff\xd8":
             raise ValueError("Invalid guide photo")
-    from . import audio, listener, models, overlap, weather
+    from . import audio, listener, models, overlap, sightings, simulate, weather
 
     assert audio.WINDOW == 288000 and listener and models and overlap and weather
+    assert len(sightings.HEADER) == 44 and simulate
     demo = Demo(names)
     if len(demo.snapshot("/matches", 1000)["events"]) != 4:
         raise ValueError("Demo unavailable")
@@ -107,6 +180,11 @@ def main():
         "--demo",
         action="store_true",
         help="Simulated matches, no microphone or remote services",
+    )
+    mode.add_argument(
+        "--simulate",
+        action="store_true",
+        help="Run a made-up station for trying home viewing, no microphone or model",
     )
     mode.add_argument(
         "--listen",
@@ -164,7 +242,29 @@ def main():
         action="store_true",
         help="Keep a limited number of matched bird and dog clips in memory",
     )
+    parser.add_argument(
+        "--home",
+        action="store_true",
+        help="Open a page for paired phones and tablets on this network. "
+        "They see the --name of the station",
+    )
+    parser.add_argument("--home-port", type=int, default=8780, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--share-url",
+        metavar="URL",
+        help="Service address for optional sharing. Nothing is shared until "
+        "an owner turns it on from a paired device",
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Shorten every wait for tests, only with --simulate",
+    )
     args = parser.parse_args()
+    if args.fast and not args.simulate:
+        parser.error("Use --fast only with --simulate")
+    if args.demo and (args.home or args.share_url):
+        parser.error("Use --simulate to try home viewing or sharing")
     if args.fetch_models:
         from .models import fetch
 
@@ -172,7 +272,10 @@ def main():
     names = json.loads((WEB / "names.json").read_text())
     if args.check:
         return check(names)
-    if args.demo and args.latitude is None and args.longitude is None:
+    if args.simulate:
+        args.clips = args.weather = False
+    pretend = args.demo or args.simulate
+    if pretend and args.latitude is None and args.longitude is None:
         args.latitude, args.longitude = 40.0, -75.0
     if (
         args.latitude is None
@@ -188,13 +291,24 @@ def main():
         "name": args.name[:50],
         "latitude": args.latitude,
         "longitude": args.longitude,
-        "demo": args.demo,
-        "weather": args.weather and not args.demo,
-        "clips": bool(args.clips and not args.demo),
+        "demo": pretend,
+        "weather": args.weather and not pretend,
+        "clips": bool(args.clips and not pretend),
     }
     with session():
+        # Made-up birds, passes and links never mix with those of a real station.
+        folder = STATE / "simulate" if args.simulate else STATE
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if args.demo:
             station = Demo(names)
+            sightings = None
+        elif args.simulate:
+            from .simulate import Simulated
+
+            if (folder / "PAUSE").exists():
+                raise ValueError("Station is paused")
+            sightings = make_sightings(args, names, folder)
+            station = Simulated(args, names, folder, sightings, args.fast)
         else:
             if not args.device or not re.fullmatch(
                 r"(?:plug)?hw:CARD=[A-Za-z0-9_]+,DEV=[0-9]+", args.device
@@ -204,8 +318,12 @@ def main():
                 raise ValueError("Station is paused")
             from .listener import Listener
 
-            station = Listener(args, names, STATE)
-        with Display(station, config, args.photos) as app:
+            sightings = make_sightings(args, names, STATE)
+            station = Listener(args, names, STATE, sightings)
+        with (
+            doors(args, sightings, folder),
+            Display(station, config, args.photos) as app,
+        ):
             print("Open this private URL locally. Press Ctrl+C to stop.", flush=True)
             print(app.url, flush=True)
             if args.demo:

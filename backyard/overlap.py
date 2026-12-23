@@ -13,6 +13,9 @@ ANIMALS = {
     "Tamiasciurus hudsonicus": "squirrel",
 }
 SPEECH = 0.2  # a human score above this rejects the whole window
+# A clip may leave the station only below this in the window, both halves and the
+# windows on each side. It has not been tested on real voices.
+CLIP_SPEECH = 0.05
 HINT = 0.5  # best local bird in the full window, for the temporary cue
 ANIMAL = 0.6  # top label of the full window is a dog or squirrel
 REPEAT = 0.7  # needs a second window 3 to 30 seconds later
@@ -34,8 +37,11 @@ def _views(x, overlap):
         yield right
 
 
-def analyze(model, pcm, week_number, overlap=True):
-    """Include a plausible full-window winner for the temporary listening cue."""
+def analyze(model, pcm, week_number, overlap=True, human=None):
+    """Include a plausible full-window winner for the temporary listening cue.
+
+    A list given as `human` receives the highest human score of each view.
+    """
     if len(pcm) != 288000:
         raise ValueError("Expected three seconds of mono signed 16-bit 48 kHz PCM")
     np = model.np
@@ -43,6 +49,8 @@ def analyze(model, pcm, week_number, overlap=True):
     best = None
     for view in _views(x, overlap):
         scores = model.score(view)
+        if human is not None:
+            human.append(float(scores[model.human].max()))
         if not np.isfinite(scores).all() or (scores[model.human] > SPEECH).any():
             return True, None, {}, None
         if best is None:
@@ -69,6 +77,19 @@ def analyze(model, pcm, week_number, overlap=True):
         if local(i)
     }
     return False, winner, birds, animal
+
+
+def halves(model, pcm):
+    """The highest human score in each half of a window, for a possible clip."""
+    x = model.np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
+    views = _views(x, True)
+    next(views)
+    return [float(model.score(view)[model.human].max()) for view in views]
+
+
+def clear(human):
+    """Whether every score passes the stricter limit. An invalid score does not."""
+    return bool(human) and all(score <= CLIP_SPEECH for score in human)
 
 
 def eligible_primary(winner, birds):

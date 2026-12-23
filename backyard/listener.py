@@ -1,5 +1,6 @@
 """Single ALSA stream with a local log. Only explicitly enabled replay clips live in RAM."""
 
+import csv
 import io
 import json
 import os
@@ -16,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import audio, models, overlap
+from .sightings import wav
 
 DAY = 86400
 # A window arrives every three seconds and capture fails once analysis lags by
@@ -129,8 +131,18 @@ def encode(pcm, cue):
     return out.getvalue()
 
 
+def common_names():
+    """English names from the model's own label file, by scientific name."""
+    with models.verify(models.LABELS).open(encoding="utf-8", newline="") as f:
+        return {
+            row["scientific_name"]: row["common_name"]
+            for row in csv.DictReader(f)
+            if row["taxon_group"] == "Aves" and row["common_name"]
+        }
+
+
 class Listener:
-    def __init__(self, args, names, folder):
+    def __init__(self, args, names, folder, sightings=None):
         self.args = args
         self.names = names
         self.pause = folder / "PAUSE"
@@ -157,6 +169,35 @@ class Listener:
                 saved["bats"],
             )
             self.prune(int(time.time()))
+        self.sightings = sightings
+        self.troubled = False
+        self.tell("attach", self.rows, self.quiet)
+
+    def tell(self, action, *args):
+        """Pass something to home viewing and sharing. Their trouble stays there."""
+        if self.sightings is None:
+            return None
+        try:
+            return getattr(self.sightings, action)(*args)
+        except Exception as exc:
+            self.trouble(exc)
+            return None
+
+    def trouble(self, exc):
+        if not self.troubled:
+            self.troubled = True
+            print(
+                f"Home viewing or sharing has a problem ({type(exc).__name__}). "
+                "Listening continues.",
+                file=sys.stderr,
+            )
+
+    def heard(self, number, start, stamp, clear):
+        self.tell("window", number, start, stamp, clear)
+
+    def quiet(self, seconds):
+        with self.lock:
+            self._guard_playback(seconds)
 
     def prune(self, now):
         self.rows = [r for r in self.rows[-150:] if now - DAY < r[0] <= now]
@@ -251,6 +292,7 @@ class Listener:
     def observe(self, stamp, seconds, pcm, winner, birds, animal, bat):
         primary = overlap.eligible_primary(winner, birds)
         visible, record = self.matches.observe(seconds, primary, birds)
+        clip = None
         # A brief hint can survive quiet windows, but a match supersedes it.
         if visible:
             self.possible = 0
@@ -258,6 +300,9 @@ class Listener:
             self.possible = stamp
         for name in visible:
             self.rows.append([stamp, name, not primary or primary[0] != name])
+            key = self.tell("add", stamp, name)
+            if record and name == primary[0]:
+                clip = key
         if self.args.clips and record:
             self.birds[secrets.token_hex(16)] = (stamp, primary[0], pcm)
             if len(self.birds) > 48:
@@ -280,6 +325,22 @@ class Listener:
         if visible or animal or bat:
             self.prune(stamp)
             self.save()
+        return clip
+
+    def keep(self, model, key, number, pcm, human, extra, spent):
+        """Hold a clip for paired screens, and check it further for sharing."""
+        try:
+            if not self.sightings.wants():
+                return
+            clear = False
+            if human and self.sightings.candidate(number):
+                # Two more passes must not push analysis past its time limit.
+                if not extra and not self.hot and not self.rest and spent * 3 <= SLOW:
+                    human = human + overlap.halves(model, pcm)
+                clear = len(human) == 3 and overlap.clear(human)
+            self.sightings.keep(key, number, wav(model.np, pcm), clear)
+        except Exception as exc:
+            self.trouble(exc)
 
     def pace(self, seconds, extra, temp):
         """Drop the extra passes for a minute when one window takes too long."""
@@ -306,6 +367,11 @@ class Listener:
         model = models.Model(self.args.latitude, self.args.longitude, self.args.threads)
         overlap.scan(model, bytes(audio.WINDOW), week(time.time()), False)
         self.wide = self.args.bats
+        if self.sightings is not None:
+            try:
+                self.sightings.names = common_names() | self.names
+            except Exception as exc:
+                self.trouble(exc)
         while True:
             try:
                 with closing(frames(self.args.device, self.wide, self.pause)) as source:
@@ -314,6 +380,7 @@ class Listener:
                             if end - 3 <= self.guard:
                                 self.fresh = int(utc)
                                 self.possible = 0
+                                self.heard(i, end - 3, int(utc), False)
                                 continue
                         values = model.np.frombuffer(raw, dtype="<i2")
                         if (
@@ -323,31 +390,43 @@ class Listener:
                             with self.lock:
                                 self.fresh = int(utc)
                                 self.possible = 0
+                            self.heard(i, end - 3, int(utc), False)
                             continue
                         pcm = bat_signal.bird_pcm(raw) if self.wide else raw
                         temp = temperature()
                         self.hot = temp is not None and temp >= (74 if self.hot else 78)
                         extra = self.args.overlap and not self.hot and not self.rest
+                        human = []
+                        # Only a chosen clip share needs the separate scores.
+                        options = (
+                            {"human": human} if self.tell("wants", "share") else {}
+                        )
                         started = time.monotonic()
                         speech, winner, birds, animal = overlap.analyze(
-                            model, pcm, week(utc), extra
+                            model, pcm, week(utc), extra, **options
                         )
-                        self.pace(time.monotonic() - started, extra, temp)
+                        spent = time.monotonic() - started
+                        self.pace(spent, extra, temp)
                         if speech:
                             with self.lock:
                                 self.fresh = int(utc)
                                 self.possible = 0
+                            self.heard(i, end - 3, int(utc), False)
                             continue
                         bat = bat_signal.detect(raw) if self.wide else None
+                        self.heard(i, end - 3, int(utc), overlap.clear(human))
+                        key = None
                         with self.lock:
                             # Advance the browser cursor atomically with the clip.
                             # A poll during inference must still see the prior reading.
                             self.fresh = int(utc)
                             if end - 3 > self.guard and not self.pause.exists():
                                 # Every contiguous frame spans exactly three seconds.
-                                self.observe(
+                                key = self.observe(
                                     int(utc), i * 3, pcm, winner, birds, animal, bat
                                 )
+                        if key:
+                            self.keep(model, key, i, pcm, human, extra, spent)
                 return
             except (OSError, ValueError) as exc:
                 if not self.wide:
@@ -359,5 +438,6 @@ class Listener:
                 self.wide = False
                 self.matches = overlap.Matches()
             finally:
+                self.tell("discard")
                 with self.lock:
                     self.possible = 0
