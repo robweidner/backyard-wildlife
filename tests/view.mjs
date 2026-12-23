@@ -552,9 +552,25 @@ try {
     await show({ state: "ended", problem: "sharing_ended", notice: evil });
     await expect(part.locator(".notice")).toHaveText("Message from the sharing service: " + evil);
     await expect(part.locator(".why")).toHaveText("The sharing service ended sharing for this box.");
+    await expect(t.button("Turn off sharing")).toBeVisible();
+    await expect(t.button("Stop and delete everything shared")).toHaveCount(0);
     await back();
     await show({ problem: "constructor" });
     await expect(part.locator(".why")).toHaveText("The sharing service refused something (constructor).");
+    await back();
+    await show({ state: "ended", problem: "update_needed", account_hint: "r…@example.com" });
+    await expect(part.locator(".why")).toContainText("unless you turn sharing off");
+    for (const name of ["Turn on sharing", "Turn off sharing", "Stop and delete everything shared"])
+      await expect(t.button(name)).toBeVisible();
+    await back();
+    await show({ unsaved: true });
+    await expect(part.locator(".why")).toContainText("could not save it yet");
+    await back();
+    await show({ problem: "not_saved" });
+    await expect(part.locator(".why")).toContainText("started with sharing and sound clips off");
+    await back();
+    await show({ erasing: true, problem: "update_needed" });
+    await expect(part.locator(".why")).toContainText("until the box has an update");
     await back();
     await show({ erasing: true });
     await expect(part).toContainText("has not confirmed it yet");

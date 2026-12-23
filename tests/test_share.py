@@ -126,6 +126,7 @@ class ShareTests(unittest.TestCase):
             "state": "off", "account_hint": None, "clips": "off",
             "clips_text": None, "waiting": 0, "last_sent": None,
             "problem": None, "erasing": False, "notice": None,
+        "unsaved": False,
         })  # fmt: skip
         self.assertFalse((self.root / "share.json").exists())
         self.assertRaises(ValueError, self.share.set_clips, TEXT)
@@ -329,6 +330,137 @@ class ShareTests(unittest.TestCase):
         self.share = self.make()
         self.until(lambda: self.share.status()["state"] == "on")
         self.assertEqual(self.share.status()["clips"], "off")
+
+    def restart(self, app=None):
+        """Start again from what is on the card, perhaps as another version."""
+        self.share.close()
+        if app:
+            self.sightings._station["app"] = app
+        self.share = self.make()
+        return self.share.status()
+
+    def outdated(self):
+        """The service asks for an update, which ends sharing for now."""
+        self.on()
+        self.hear()
+        self.cloud.plan("/v1/box/events", 426, "update_needed")
+        self.until(lambda: self.share.status()["state"] == "ended")
+
+    def test_off_stays_off_after_an_update(self):
+        def off():
+            self.share.turn_off()
+
+        def failed_link():
+            self.cloud.deny(self.share.turn_on()["user_code"])
+            self.until(lambda: self.share.status()["problem"] == "denied")
+
+        for number, action in enumerate((off, failed_link)):
+            with self.subTest(action.__name__):
+                self.outdated()
+                action()
+                self.assertEqual(self.share.status()["state"], "off")
+                self.assertEqual(self.restart(f"0.{number + 3}.0")["state"], "off")
+                self.quiet_for(0.3)
+
+    def test_an_update_never_turns_a_wanted_erase_into_sharing(self):
+        self.outdated()
+        self.cloud.always = (426, b'{"v":1,"error":{"code":"update_needed"}}', {})
+        self.share.turn_off(erase=True)
+        time.sleep(0.2)
+        status = self.share.status()
+        self.assertEqual((status["state"], status["erasing"]), ("off", True))
+        self.cloud.always = None
+        before = len(self.cloud.log)
+        self.restart("0.9.0")
+        self.until(lambda: self.id not in self.cloud.stations)
+        self.assertEqual(
+            {e[1] for e in self.cloud.log[before:]}, {"/v1/box/hello", "/v1/box"}
+        )
+
+    def test_a_refused_erase_waits_between_tries(self):
+        self.on()
+        self.share.close()
+        self.share = self.make(retry=60)
+        self.cloud.always = (426, b'{"v":1,"error":{"code":"update_needed"}}', {})
+        with patch.object(share, "write_private", wraps=share.write_private) as save:
+            before = len(self.cloud.log)
+            self.share.turn_off(erase=True)
+            self.until(lambda: len(self.cloud.log) > before)
+            time.sleep(0.5)
+        self.assertLessEqual(len(self.cloud.log) - before, 2)
+        self.assertLessEqual(save.call_count, 2)
+        self.assertEqual(self.share.status()["problem"], "update_needed")
+
+    def test_off_with_a_failing_card_is_shown_and_saved_later(self):
+        for part in ("sharing", "clips"):
+            with self.subTest(part):
+                self.on(clips=True)
+                full = patch.object(share, "write_private", side_effect=OSError("full"))
+                with full:
+                    if part == "sharing":
+                        self.share.turn_off()
+                    else:
+                        self.share.set_clips(None)
+                    status = self.share.status()
+                    self.assertEqual(
+                        (status["clips"], status["unsaved"]), ("off", True)
+                    )
+                    self.assertEqual(status["state"] == "off", part == "sharing")
+                    self.assertFalse(self.sightings.wants("share"))
+                self.until(lambda: not self.share.status()["unsaved"])
+                again = self.restart()
+                self.assertEqual(again["clips"], "off")
+                self.assertEqual(again["state"] == "off", part == "sharing")
+                self.share.turn_off()
+
+    def test_off_cuts_a_request_before_the_card_is_written(self):
+        self.on()
+        order = []
+        cut, write = self.share._cut, share.write_private
+        with (
+            patch.object(self.share, "_cut", lambda: (order.append("cut"), cut())),
+            patch.object(
+                share, "write_private", lambda *a: (order.append("save"), write(*a))
+            ),
+        ):
+            with self.share._wake:
+                del order[:]
+                self.share.turn_off()
+                self.assertEqual(order[:2], ["cut", "save"])
+
+    def test_a_start_that_cannot_trust_the_card_leaves_sharing_off(self):
+        self.on(clips=True)
+        self.share.close()
+        path = self.root / "share.json"
+        good = path.read_bytes()
+        state = json.loads(good)
+        broken = {
+            "cut short": good[:40],
+            "not text": b"\xff\x00",
+            "a list": b"[]",
+            "no key": json.dumps({**state, "station_key": None}).encode(),
+            "wrong cursor": json.dumps({**state, "cursor": "1"}).encode(),
+            "wrong clips": json.dumps({**state, "clips_text": True}).encode(),
+            "unknown state": json.dumps({**state, "state": "maybe"}).encode(),
+            "unknown version": json.dumps({**state, "v": 2}).encode(),
+        }
+        for name, data in broken.items():
+            with self.subTest(name):
+                path.write_bytes(data)
+                self.sightings.keep_clips("share", False)
+                made = self.make()
+                status = made.status()
+                self.assertEqual((status["state"], status["clips"]), ("off", "off"))
+                self.assertEqual(status["problem"], "not_saved")
+                self.assertFalse(self.sightings.wants("share"))
+                made.close()
+        path.write_bytes(good)
+        with patch.object(share, "write_private", side_effect=OSError("full")):
+            made = self.make(start=False)
+            status = made.status()
+            self.assertEqual((status["state"], status["problem"]), ("off", "not_saved"))
+            self.assertFalse(self.sightings.wants("share"))
+        self.quiet_for(0.2)
 
     def test_a_station_the_service_does_not_know(self):
         for status, code in ((401, "bad_key"), (410, "sharing_ended")):

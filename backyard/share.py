@@ -118,17 +118,59 @@ class Share:
         self._closed = False
         self._thread = self._live = None
         self._link = None
+        self._unsaved = False  # something was stopped, but the card does not know
         self._fresh()
+        try:
+            self._state = self._load()
+            if self._state["state"] == "on":
+                # A card that takes no changes may have missed that sharing is off.
+                self._save()
+                self._seen = self._state["cursor"]
+                sightings.keep_clips("share", bool(self._state["clips_text"]))
+        except Exception:
+            known = getattr(self, "_state", {"v": 1})
+            self._state = known | {"erase": False, "update": None}
+            self._stop("off", "not_saved")
+            self._unsaved = True
+
+    def _load(self):
+        """What the card says, if every part of it can be used."""
         saved = read_private(self._path)
-        self._state = json.loads(saved) if saved else {"v": 1, "state": "off"}
-        if self._state["v"] != 1:
+        if saved is None:
+            return {"v": 1, "state": "off"}
+        state = json.loads(saved)
+        if (
+            state["v"] != 1
+            or state["state"] not in ("off", "on", "ended")
+            or type(state.get("erase", False)) is not bool
+        ):
             raise ValueError("Unknown sharing file")
-        if self._state.get("update") not in (None, self._app()):
-            self._state |= {"state": "on", "update": None, "problem": None}
-            self._state["valid"] = int(now())
-        if self._state["state"] == "on":
-            self._seen = self._state["cursor"]
-            sightings.keep_clips("share", bool(self._state["clips_text"]))
+        if (
+            state["state"] == "ended"
+            and state.get("problem") == "update_needed"
+            and not state.get("erase")
+            and state.get("update") not in (None, self._app())
+        ):
+            state |= {"state": "on", "update": None, "problem": None}
+            state["valid"] = int(self._now())
+        for name in ("problem", "notice", "account_hint", "update"):
+            if not isinstance(state.get(name), (str, type(None))):
+                raise ValueError("Unknown sharing file")
+        if state["state"] == "on" or state.get("erase") or "station_key" in state:
+            text(state["station_id"], r"[0-9a-f]{32}")
+            text(state["station_key"], r"[0-9A-Za-z_-]{43}")
+            if type(state["valid"]) is not int:
+                raise ValueError("Unknown sharing file")
+        if state["state"] == "on" and not (
+            type(state["since"]) is type(state["cursor"]) is int
+            and type(state["confirmed"]) is bool
+            and isinstance(state["clips_text"], (str, type(None)))
+            and isinstance(state["consent"], (dict, type(None)))
+            and isinstance(state["clips_sent"], list)
+            and all(type(t) in (int, float) for t in state["clips_sent"])
+        ):
+            raise ValueError("Unknown sharing file")
+        return state
 
     def _app(self):
         return self._sightings.feed(int(self._now()))["station"]["app"]
@@ -147,7 +189,15 @@ class Share:
     def _save(self, **changes):
         state = self._state | changes
         write_private(self._path, json.dumps(state).encode())
-        self._state = state
+        self._state, self._unsaved = state, False
+
+    def _keep(self, **changes):
+        """Save something that was stopped. It stays stopped if the card fails."""
+        self._state = self._state | changes
+        try:
+            self._save()
+        except OSError:
+            self._unsaved = True  # the sharing thread tries again
 
     def _changed(self):
         """Stop the request under way and let the thread look again."""
@@ -196,6 +246,7 @@ class Share:
                 "problem": self._state.get("problem"),
                 "erasing": bool(self._state.get("erase")),
                 "notice": self._state.get("notice"),
+                "unsaved": self._unsaved,
             }
             if state == "confirm":
                 result["station_id"] = self._link["station_id"]
@@ -289,19 +340,21 @@ class Share:
                 "text_version": text_version or before,
                 "at": int(self._now()),
             }
-            self._save(clips_text=text_version, consent=message)
+            save = self._keep if text_version is None else self._save
+            save(clips_text=text_version, consent=message)
             self._sightings.keep_clips("share", text_version is not None)
             self._changed()
 
     def turn_off(self, erase=False):
         with self._wake:
             self._link = None
+            self._changed()  # first, whatever the card does
             self._stop("off")
             erase = bool(erase or self._state.get("erase")) and (
                 "station_key" in self._state
             )
-            self._save(state="off", erase=erase, valid=int(self._now()))
-            self._changed()
+            # Without "update", a newer app does not turn sharing on again.
+            self._keep(erase=erase, valid=int(self._now()), update=None)
 
     def _stop(self, state, problem=None):
         """Stop sending at once, in memory first."""
@@ -323,11 +376,7 @@ class Share:
         for name in ("station_key", "station_id", "erase"):
             if not update:
                 self._state.pop(name, None)
-        self._state["update"] = update
-        try:
-            self._save()
-        except OSError:
-            pass  # already stopped in memory
+        self._keep(update=update)
 
     # In the sharing thread.
 
@@ -337,6 +386,8 @@ class Share:
                 if self._closed:
                     return
                 turn = self._turn
+                if self._unsaved:
+                    self._keep()
             try:
                 delay = self._step(turn)
             except Stopped:
@@ -344,6 +395,8 @@ class Share:
             except Exception:
                 delay = self._trouble(turn)
             with self._wake:
+                if self._unsaved:
+                    delay = min(delay, self._retry)
                 if turn == self._turn and not self._closed:
                     self._wake.wait(max(0.05, delay))
 
@@ -393,6 +446,13 @@ class Share:
 
     def _refused(self, turn, refused):
         """An error about the station as a whole."""
+        gone = refused.code in ("bad_key", "not_found", "sharing_ended")
+        with self._wake:
+            if turn == self._turn and self._state.get("erase") and not gone:
+                # A wanted erase is never dropped, and goes on after an update.
+                old = refused.code if refused.code == "update_needed" else None
+                self._state = self._state | {"problem": old}
+                return self._trouble(turn, refused.wait)
         if refused.code in ("slow_down", "daily_limit"):
             with self._wake:
                 if turn == self._turn:
@@ -443,7 +503,7 @@ class Share:
         with self._wake:
             if turn == self._turn:
                 self._link = None
-                self._state = self._state | {"state": "off", "problem": problem}
+                self._keep(state="off", problem=problem, update=None)
         return 0
 
     def _hello(self, turn, state):
@@ -497,11 +557,11 @@ class Share:
             self._keyed(turn, "DELETE", "/v1/box", None)
         except Refused as refused:
             if refused.code not in ("bad_key", "not_found", "sharing_ended"):
-                return self._trouble(turn, refused.wait)
+                raise
         with self._wake:
             if turn == self._turn:
                 self._state = {"v": 1, "state": "off"}
-                self._save()
+                self._keep()
         return 0
 
     def _fill(self):
@@ -564,7 +624,7 @@ class Share:
             if turn == self._turn:
                 self._sightings.keep_clips("share", False)
                 self._accepted.clear()
-                self._save(clips_text=None, consent=None, problem=problem)
+                self._keep(clips_text=None, consent=None, problem=problem)
 
     def _events(self, turn):
         now = int(self._now())

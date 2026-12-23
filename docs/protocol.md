@@ -201,7 +201,8 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
     "last_sent": 1782475140,
     "problem": null,
     "erasing": false,
-    "notice": null
+    "notice": null,
+    "unsaved": false
   }
 }
 ```
@@ -210,10 +211,11 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 - `user_code`, `verify_url` and `expires_s` appear only while the state is `linking`, so that a reloaded page can still show the link code. `expires_s` is the time left.
 - `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
-- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, and `not_erased` when 14 days passed before the cloud confirmed an erase.
+- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off.
 - `erasing` is true from `share-erase` until the cloud confirms it. Sharing cannot be turned on in that time.
+- `unsaved` is true while something that was turned off is off, but the station could not save that yet. The station must stop first and save second, and must keep trying to save.
 - `notice` is the cloud's closing notice, up to 500 characters of plain text.
-- While the state is `off`, `account_hint` is present only if the station still holds a key for a later erase.
+- While the state is `off` or `ended`, `account_hint` is present only if the station still holds a key for a later erase.
 
 ## Cloud
 
@@ -273,7 +275,7 @@ Only an owner whom the operator has approved can link a station. An invited view
 
 The cloud answers a successful `confirm`, `consent`, clip upload or `DELETE /v1/box` with 204 and no content.
 
-**Turning sharing off** stops sending at once. The station keeps its key only so that the owner can still use `share-erase` later. It must not use the key for anything else. Turning sharing on again needs a new link.
+**Turning sharing off** stops sending at once. The station keeps its key only so that the owner can still use `share-erase` later. It must not use the key for anything else. No update or restart may turn sharing on again. If the cloud answers `update_needed` to an erase, the station keeps asking at the usual pace and continues after an update. Turning sharing on again needs a new link.
 
 ### Checking the cloud before sending
 
@@ -448,7 +450,7 @@ Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256
 - Within version 1, replies may gain optional fields, and readers must ignore fields they do not know. Requests to the cloud may gain a field only after this page lists it.
 - A change that sends anything new from a home is a new choice for the owner. An update must not turn it on.
 - The cloud keeps accepting a version for at least 180 days after its replacement is released. After that it answers `update_needed`.
-- A station that stopped for `update_needed` starts sending names again once it is updated. Clips stay off until the owner chooses them again.
+- A station that stopped for `update_needed` starts sending names again once it is updated, unless the owner turned sharing off or asked for an erase in the meantime. Clips stay off until the owner chooses them again.
 
 ## Ending the service
 

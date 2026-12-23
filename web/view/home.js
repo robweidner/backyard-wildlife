@@ -357,15 +357,17 @@ const REASONS = {
   not_found: "The sharing service no longer has this box.",
   not_allowed: "The sharing service refused this box.",
   unconfirmed: "The sharing service did not get this box's confirmation.",
-  update_needed: "The box needs an update before it can share. Bird names are then shared again by themselves. Sound clips stay off.",
+  update_needed: "The box needs an update before it can share. Bird names are then shared again by themselves, unless you turn sharing off. Sound clips stay off.",
   no_answer: "The sharing service did not answer for 14 days, so the box stopped trying.",
   not_erased: "The sharing service did not confirm the deletion for 14 days, so the box stopped asking. What was shared may still be online. Sign in to the sharing site to delete it.",
+  not_saved: "The box could not read or save its sharing settings, so it started with sharing and sound clips off. What was shared before may still be online. You can delete it on the sharing site.",
   denied: "The code was refused on the sharing site.",
   expired: "The code ran out before anyone approved it.",
   consent_needed: "The sharing service needs you to agree to sound clips again.",
 };
 function sharing(share, { act, set, again, name }) {
-  const why = share.problem ? (Object.hasOwn(REASONS, share.problem) ? REASONS[share.problem] : `The sharing service refused something (${share.problem}).`) : null;
+  // While a deletion is wanted, an update means something else than below.
+  const why = share.problem && !share.erasing ? (Object.hasOwn(REASONS, share.problem) ? REASONS[share.problem] : `The sharing service refused something (${share.problem}).`) : null;
   const part = (...parts) =>
     el(
       "section",
@@ -373,6 +375,7 @@ function sharing(share, { act, set, again, name }) {
       el("h2", {}, "Sharing outside your home"),
       share.notice ? el("p", { class: "notice" }, "Message from the sharing service: " + share.notice) : null,
       why ? el("p", { class: "why" }, why) : null,
+      share.unsaved ? el("p", { class: "why" }, "Your last change works now, but the box could not save it yet. It keeps trying. If the box restarts before then, look here again.") : null,
       ...parts,
     );
   const start = act("Turn on sharing", async () => {
@@ -458,12 +461,15 @@ function sharing(share, { act, set, again, name }) {
     case "ended":
       return part(
         el("p", {}, "Sharing has ended. The box keeps working at home."),
-        start,
+        // Without its key, the box can no longer ask for a deletion.
+        share.account_hint ? null : el("p", {}, "To delete what was shared, sign in to the sharing site."),
+        el("div", { class: "row" }, start, off, share.account_hint ? erase : null),
       );
     default:
       if (share.erasing)
         return part(
           el("p", {}, "Off. The box has asked the sharing service to delete everything, and the service has not confirmed it yet. The box keeps asking. You can turn sharing on again after that."),
+          share.problem === "update_needed" ? el("p", { class: "why" }, "The service will not confirm it until the box has an update. The box asks again after that.") : null,
         );
       if (share.account_hint)
         return part(

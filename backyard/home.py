@@ -55,6 +55,7 @@ SHARING = (
     "problem",
     "erasing",
     "notice",
+    "unsaved",
     "station_id",
     "user_code",
     "verify_url",
@@ -70,6 +71,7 @@ OFF = {
     "problem": None,
     "erasing": False,
     "notice": None,
+    "unsaved": False,
 }
 
 
