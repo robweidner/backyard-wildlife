@@ -1,0 +1,287 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+:root {
+  color-scheme: dark;
+  font:
+    112.5%/1.45 system-ui,
+    sans-serif;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: #fff9e9;
+  background: #082620;
+  overflow-wrap: anywhere;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 1.5rem;
+}
+h2 {
+  font-size: 1.25rem;
+}
+h3 {
+  font-size: 1.05rem;
+}
+a {
+  color: #bfe8c8;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+  min-height: 3rem;
+  border-radius: 0.6rem;
+  border: 1px solid #ffffff66;
+}
+button {
+  padding: 0.5rem 1.1rem;
+  background: #174a3d;
+  cursor: pointer;
+}
+button.main {
+  color: #10241c;
+  background: #f6d98a;
+  border-color: #f6d98a;
+  font-weight: 600;
+}
+button.risk {
+  background: #6b2620;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+input {
+  width: 100%;
+  padding: 0.5rem 0.8rem;
+  background: #04170f;
+}
+input.code {
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.1em;
+}
+label {
+  display: grid;
+  gap: 0.35rem;
+}
+:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #ffffff44;
+}
+.state::before {
+  content: "";
+  display: inline-block;
+  width: 0.65em;
+  height: 0.65em;
+  margin-right: 0.5em;
+  border-radius: 50%;
+  background: #f2b45c;
+}
+.state[data-state="listening"]::before {
+  background: #7fe0a0;
+}
+.state[data-state="offline"]::before {
+  background: transparent;
+  border: 2px solid #ffb4a6;
+}
+main {
+  display: grid;
+  gap: 1.25rem;
+  padding: 1rem 0;
+}
+.hero {
+  display: grid;
+  gap: 1rem;
+  align-content: start;
+}
+.photo {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: #174a3d;
+}
+.photo img,
+.blank {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 15%;
+}
+.blank {
+  display: grid;
+  place-items: center;
+  font-size: 5rem;
+  color: #bfe8c8;
+}
+.words {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+  align-content: start;
+}
+.words h2 {
+  font-size: 2rem;
+  line-height: 1.15;
+}
+.latin {
+  font-style: italic;
+}
+.sound:empty,
+.note:empty {
+  display: none;
+}
+.credit,
+.caveat {
+  font-size: 0.85rem;
+  color: #d9e4d6;
+}
+.birds,
+.plain {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+.birds li,
+.plain li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid #ffffff22;
+}
+.plain li > :first-child {
+  flex: 1;
+}
+.bird {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1rem;
+  text-align: left;
+  background: none;
+  border-color: transparent;
+}
+.bird[aria-current="true"] {
+  background: #174a3d;
+}
+.age {
+  color: #d9e4d6;
+}
+#menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding-top: 1rem;
+}
+.card {
+  display: grid;
+  gap: 1rem;
+  max-width: 34rem;
+  margin: 0 auto;
+}
+.card section {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid #ffffff33;
+  border-radius: 1rem;
+}
+form {
+  display: grid;
+  gap: 1rem;
+}
+.error {
+  color: #ffc9be;
+}
+.big {
+  font:
+    600 2rem/1.2 ui-monospace,
+    monospace;
+  letter-spacing: 0.08em;
+}
+.qr {
+  width: min(15rem, 70vw);
+  background: #fff;
+  border-radius: 0.5rem;
+}
+dialog {
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 1.25rem;
+  color: inherit;
+  background: #0d342b;
+  border: 1px solid #ffffff55;
+  border-radius: 1rem;
+}
+dialog::backdrop {
+  background: #000a;
+}
+@media (min-width: 700px) {
+  :root {
+    font-size: 125%;
+  }
+}
+/* A tablet or phone on its side: the bird stays put while the list scrolls. */
+@media (min-width: 700px) and (orientation: landscape) {
+  main {
+    grid-template-columns: 1.1fr 1fr;
+    align-items: start;
+  }
+  .hero {
+    position: sticky;
+    top: 0.5rem;
+  }
+  .photo {
+    aspect-ratio: auto;
+    height: 42vh;
+  }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  :root {
+    font-size: 100%;
+  }
+  .hero {
+    position: static;
+    gap: 0.5rem;
+  }
+  .photo {
+    height: 30vh;
+  }
+  .words {
+    gap: 0.3rem;
+  }
+  .words h2 {
+    font-size: 1.4rem;
+  }
+}
