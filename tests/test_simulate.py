@@ -1,6 +1,8 @@
+import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,9 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).parent))
+
 from backyard import __main__ as station
+from backyard.passes import proof, tidy
 from backyard.sightings import HEADER, Sightings
 from backyard.simulate import Simulated
+from fake_cloud import FakeCloud
 
 ROOT = Path(__file__).resolve().parent.parent
 NAMES = json.loads((ROOT / "web/names.json").read_text())
@@ -115,3 +121,100 @@ class SimulateTests(unittest.TestCase):
         )
         with patch("sys.stderr"):
             self.assertIsNone(station.make_sightings(args, NAMES, self.root))
+
+
+class WholeBoxTests(unittest.TestCase):
+    """The real command with home viewing and sharing, against the fake service."""
+
+    def ask(self, method, path, body=None):
+        host = f"127.0.0.1:{self.port}"
+        headers = {"Origin": "http://" + host, "Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        conn = http.client.HTTPConnection(host, timeout=5)
+        try:
+            conn.request(method, path, body and json.dumps(body), headers)
+            reply = conn.getresponse()
+            if made := reply.headers["Set-Cookie"]:
+                self.cookie = made.split(";")[0]
+            data = reply.read()
+            wav = reply.headers["Content-Type"] == "audio/wav"
+            return reply.status, data if wav or not data else json.loads(data)
+        finally:
+            conn.close()
+
+    def act(self, action, arg=""):
+        nonce = self.ask("POST", "/v1/challenge")[1]["nonce"]
+        given = proof(self.card, action, nonce, arg)
+        body = {"v": 1, "action": action, "arg": arg, "nonce": nonce, "proof": given}
+        status, reply = self.ask("POST", "/v1/owner", body)
+        self.assertIn(status, (200, 204), reply)
+        return reply
+
+    def until(self, check, limit=20):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            try:
+                if result := check():
+                    return result
+            except OSError:
+                pass
+            time.sleep(0.1)
+        self.fail("Timed out")
+
+    def test_home_and_cloud_show_the_same_birds_and_clip(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cloud = FakeCloud()
+        self.addCleanup(cloud.close)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.cookie = None
+        command = [sys.executable, "-m", "backyard", "--simulate", "--fast", "--home"]
+        command += ["--home-port", str(self.port), "--share-url", cloud.url]
+        with subprocess.Popen(
+            command, cwd=ROOT, env=os.environ | {"HOME": folder.name},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as run:  # fmt: skip
+            try:
+                self.until(lambda: self.ask("GET", "/v1/status"))
+                state = Path(folder.name) / ".local/state/backyard-wildlife/simulate"
+                self.card = tidy((state / "card.code").read_text())
+                self.act("pair-owner", "Phone")
+                cloud.approve(self.act("share", "on")["user_code"])
+
+                def sharing():
+                    return self.ask("GET", "/v1/settings")[1]["sharing"]
+
+                self.until(lambda: sharing()["state"] == "confirm")
+                box = sharing()["station_id"]
+                self.assertEqual(cloud.stations[box]["sightings"], {})
+                self.act("share-confirm", box)
+                self.act("share-clips", "2026-12-draft-1")
+                self.act("home-clips", "on")
+                shared = self.until(lambda: dict(cloud.stations[box]["clips"]))
+                key = next(iter(shared))
+                feed = self.ask("GET", "/v1/feed")[1]
+                birds = {s["id"]: s for s in feed["sightings"]}
+                self.assertEqual(birds[key]["clip"], "ready")
+                self.assertEqual(
+                    self.ask("GET", "/v1/clips/" + key), (200, shared[key])
+                )
+                away = cloud.feed(box)["sightings"]
+                self.assertTrue({s["id"] for s in away} <= birds.keys())
+                # Home carries on without the service.
+                cloud.always = (503, b"", {})
+                self.until(lambda: sharing()["state"] == "retrying")
+                newest = feed["sightings"][-1]["at"]
+                self.until(
+                    lambda: (
+                        self.ask("GET", "/v1/feed")[1]["sightings"][-1]["at"] > newest
+                    )
+                )
+                self.assertIsNone(run.poll())
+            finally:
+                run.send_signal(signal.SIGINT)
+                output, errors = run.communicate(timeout=15)
+        self.assertEqual(errors, "")
+        self.assertNotIn(self.card, tidy(output))

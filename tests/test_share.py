@@ -1,0 +1,650 @@
+import hashlib
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from backyard import listener, share
+from backyard.share import Share
+from backyard.sightings import HEADER, Sightings
+from fake_cloud import FakeCloud
+
+ROOT = Path(__file__).resolve().parent.parent
+A = "Cardinalis cardinalis"
+B = "Thryothorus ludovicianus"
+CLIP = HEADER + bytes(range(256)) * 750
+TEXT = "2026-12-draft-1"
+ON = (
+    ("POST", "/v1/box/hello"),
+    ("POST", "/v1/box/confirm"),
+    ("POST", "/v1/box/events"),
+)
+
+
+def example(name):
+    text = (ROOT / "docs/protocol.md").read_text()
+    return json.loads(
+        text.split(f"<!-- example: {name} -->\n```json\n")[1].split("```")[0]
+    )
+
+
+class ShareTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cloud = FakeCloud()
+        self.addCleanup(self.cloud.close)
+        self.good_clock, self.paused, self.offset = True, False, 0
+        self.window = 0
+        self.sightings = self.make_sightings()
+        self.share = self.make()
+
+    def make_sightings(self):
+        s = Sightings(
+            self.root, {A: "Northern Cardinal"}, "Garden", app="0.1.1", hold=0,
+            paused=lambda: self.paused, clock_ok=lambda: self.good_clock,
+        )  # fmt: skip
+        s.window(-1, 0, int(time.time()), True)
+        return s
+
+    def make(self, start=True, **options):
+        options = {"every": 0.05, "idle": 0.2, "retry": 0.05} | options
+        made = Share(
+            self.sightings, self.root, self.cloud.url, local=True,
+            now=lambda: time.time() + self.offset, **options,
+        )  # fmt: skip
+        if start:
+            made.start()
+        self.addCleanup(made.close)
+        return made
+
+    def until(self, check, what="condition", limit=3):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            if result := check():
+                return result
+            time.sleep(0.01)
+        self.fail(f"Timed out waiting for {what}: {self.share.status()}")
+
+    def paths(self):
+        return [entry[:2] for entry in list(self.cloud.log)]
+
+    def count(self, path):
+        return sum(p.startswith(path) for _, p in self.paths())
+
+    def link(self):
+        code = self.share.turn_on()
+        self.cloud.approve(code["user_code"])
+        with self.share._wake:  # skip the usual wait between questions
+            self.share._link["next"] = 0
+            self.share._wake.notify_all()
+        self.until(lambda: self.share.status()["state"] == "confirm", "confirm")
+        return self.share.status()["station_id"]
+
+    def on(self, clips=False, back=1000):
+        """Turn sharing on. `back` lets a test use birds with earlier times."""
+        self.id = self.link()
+        self.share.confirm(self.id)
+        with self.share._wake:
+            self.share._state = self.share._state | {"since": int(time.time()) - back}
+        self.until(lambda: self.count("/v1/box/events"), "first message")
+        if clips:
+            self.share.set_clips(TEXT)
+            self.until(lambda: self.cloud.stations[self.id]["consent"], "consent")
+        return self.cloud.stations[self.id]
+
+    def hear(self, species=A, at=None, clip=False):
+        now = int(time.time()) if at is None else at
+        s, n = self.sightings, self.window
+        self.window += 5
+        for i in range(2):
+            s.window(n + i, time.monotonic(), int(time.time()), True)
+        key = s.add(now, species)
+        if clip:
+            s.keep(key, n + 1, CLIP, True)
+        s.window(n + 2, time.monotonic(), int(time.time()), True)
+        return key
+
+    def quiet_for(self, seconds=0.4):
+        before = len(self.cloud.log)
+        time.sleep(seconds)
+        self.assertEqual(self.cloud.log[before:], [])
+
+    # Choices
+
+    def test_nothing_is_sent_while_off(self):
+        self.hear(clip=True)
+        self.quiet_for()
+        self.assertEqual(self.share.status(), {
+            "state": "off", "account_hint": None, "clips": "off",
+            "clips_text": None, "waiting": 0, "last_sent": None,
+        })  # fmt: skip
+        self.assertFalse((self.root / "share.json").exists())
+        self.assertRaises(ValueError, self.share.set_clips, TEXT)
+
+    def test_nothing_but_polling_before_the_owner_confirms(self):
+        link = self.share.turn_on()
+        self.assertEqual(link.keys(), {"user_code", "verify_url", "expires_s"})
+        self.assertEqual(self.share.status()["state"], "linking")
+        self.hear()
+        self.cloud.approve(link["user_code"], "stranger…@example.com")
+        self.until(lambda: self.share.status()["state"] == "confirm")
+        status = self.share.status()
+        self.assertEqual(status["account_hint"], "stranger…@example.com")
+        self.quiet_for()
+        self.assertEqual(
+            {p for _, p in self.paths()}, {"/v1/link/start", "/v1/link/poll"}
+        )
+        self.assertRaises(ValueError, self.share.confirm, "0" * 32)
+        self.share.turn_off()  # the owner refuses the account
+        self.assertRaises(ValueError, self.share.confirm, status["station_id"])
+        self.quiet_for()
+
+    def test_events_match_the_protocol(self):
+        early = self.hear(at=int(time.time()) - 60)
+        box = self.on(back=0)
+        key = self.hear()
+        self.until(lambda: key in box["sightings"])
+        self.assertNotIn(early, box["sightings"])  # heard before sharing
+        self.assertEqual(self.share.status()["state"], "on")
+        self.assertGreater(self.share.status()["last_sent"], 0)
+        firsts = list(dict.fromkeys(p for p in self.paths() if "/box/" in p[1]))
+        self.assertEqual(tuple(firsts), ON)
+        sample = example("events")
+        for method, path, headers, body in self.cloud.log:
+            if path == "/v1/box/events":
+                message = json.loads(body)
+                self.assertEqual(message.keys(), sample.keys())
+                self.assertEqual(message["station"].keys(), sample["station"].keys())
+                for item in message["sightings"]:
+                    self.assertEqual(item.keys(), sample["sightings"][0].keys())
+            self.assertEqual(
+                "Authorization" in headers,
+                path in ("/v1/box/confirm", "/v1/box/events"),
+            )
+        self.assertEqual((self.root / "share.json").stat().st_mode & 0o777, 0o600)
+
+    def test_unconfirmed_clock(self):
+        self.good_clock = False
+        self.assertRaises(OSError, self.share.turn_on)
+        self.good_clock = True
+        self.share.confirm(self.link())
+        self.good_clock = False
+        time.sleep(0.2)
+        self.hear()
+        self.quiet_for()
+        self.good_clock = True
+        self.until(lambda: self.count("/v1/box/events"))
+
+    def test_a_restart_keeps_sharing_without_repeats(self):
+        box = self.on()
+        key = self.hear()
+        self.until(lambda: key in box["sightings"])
+        self.until(lambda: self.share.status()["waiting"] == 0)
+        self.share.close()
+        kept = self.sightings
+        self.sightings = self.make_sightings()
+        self.sightings.attach(
+            [[at, name, False] for _, at, name in kept._rows.values()], None
+        )
+        self.share = self.make()
+        later = self.hear(B)
+        self.until(lambda: later in box["sightings"])
+        self.assertEqual(box["repeats"], 0)
+        self.assertEqual(self.count("/v1/box/hello"), 2)
+
+    def test_sensitive_birds_and_other_animals_stay_home(self):
+        box = self.on()
+        self.hear("Strix occidentalis")
+        settings = type("Args", (), {"clips": False, "timing": False})()
+        station = listener.Listener(settings, {}, self.root, self.sightings)
+        now = int(time.time())
+        station.observe(now, 0, b"", None, {}, "dog", {"pulses": 4, "khz": 32.0})
+        station.observe(now, 3, b"", None, {}, "squirrel", None)
+        key = self.hear(B)
+        self.until(lambda: key in box["sightings"])
+        self.assertEqual(list(box["sightings"]), [key])
+        sent = b"".join(entry[3] for entry in self.cloud.log)
+        for word in (b"dog", b"squirrel", b"khz", b"occidentalis"):
+            self.assertNotIn(word, sent)
+
+    # A service that is wrong, hostile or away
+
+    def test_wrong_hello_means_no_key(self):
+        self.id = self.link()
+        key = self.share._link["station_key"]
+        wrong = json.dumps({"v": 1, "proof": "0" * 64}).encode()
+        self.cloud.always = (200, wrong, {})
+        self.share.confirm(self.id)
+        self.hear()
+        self.until(lambda: self.count("/v1/box/hello") >= 2)
+        self.assertEqual(self.share.status()["state"], "retrying")
+        for body in (
+            b'{"v":1}',
+            b"[]",
+            b"",
+            b'{"v":1,"proof":5}',
+            b'{"v":1,"proof":"\xc3\xa9"}',
+        ):
+            before = len(self.cloud.log)
+            self.cloud.always = (200, body, {})
+            self.until(lambda: len(self.cloud.log) > before)
+        seen = [e for e in self.cloud.log if "/box/" in e[1]]
+        self.assertEqual({e[1] for e in seen}, {"/v1/box/hello"})
+        self.assertNotIn(key, repr(self.cloud.log))
+        self.cloud.always = None
+        self.until(lambda: self.count("/v1/box/events"))
+
+    def test_hello_is_repeated_every_day(self):
+        self.on()
+        self.share._checked -= share.DAY
+        self.until(lambda: self.count("/v1/box/hello") == 2)
+
+    def test_redirects_are_refused(self):
+        other = FakeCloud()
+        self.addCleanup(other.close)
+        self.on()
+        for status in (301, 302, 307, 308):
+            self.cloud.always = (
+                status,
+                b"{}",
+                {"Location": other.url + "/v1/box/events"},
+            )
+            before = len(self.cloud.log)
+            self.until(lambda: len(self.cloud.log) > before)
+        self.until(lambda: self.share.status()["state"] == "retrying")
+        self.assertEqual(other.log, [])
+
+    def test_hostile_replies_change_nothing(self):
+        box = self.on()
+        reply = {
+            "v": 1, "accepted": [], "rejected": [], "next_after_s": -5, "clips": "accepting",
+            "settings": {"home_clips": True}, "clips_text": TEXT, "consent": True,
+            "microphone": "on", "command": "arecord", "queue": 10**9, "update": "9.9.9",
+            "base_url": "http://evil.example", "station_key": "x" * 43,
+            "notice": "Closing\x00\x1b[31m soon" + "x" * 1000,
+        }  # fmt: skip
+        with patch("subprocess.Popen", side_effect=AssertionError("started a program")):
+            saved = dict(self.share._state)
+            for _ in range(3):
+                self.cloud.plan("/v1/box/events", 200, body=json.dumps(reply).encode())
+            self.until(lambda: not self.cloud.planned)
+            self.until(lambda: "notice" in self.share.status())
+            status = self.share.status()
+            self.assertEqual((status["state"], status["clips"]), ("on", "off"))
+            self.assertLessEqual(len(status["notice"]), 500)
+            self.assertTrue(status["notice"].isprintable())
+            for name in ("station_key", "station_id", "clips_text", "consent"):
+                self.assertEqual(self.share._state[name], saved[name])
+            self.assertFalse(self.sightings.wants())
+            self.assertEqual(share.QUEUE, 1000)
+        for body in (b"{" * 5000, b"x" * 70000, b'{"v":2}', b'{"v":1,"accepted":5}'):
+            self.cloud.plan("/v1/box/events", 200, body=body)
+        key = self.hear()
+        self.until(lambda: key in box["sightings"])
+
+    def test_slow_down_is_obeyed_and_limited(self):
+        self.assertEqual(share.seconds(10**9, 1, share.DAY), share.DAY)
+        self.assertEqual(share.seconds("x", 1, share.DAY), 1)
+        self.on()
+        self.cloud.plan("/v1/box/events", 429, "slow_down", 1)
+        self.until(lambda: not self.cloud.planned)
+        self.quiet_for(0.7)
+        self.share.set_clips(TEXT)  # an owner action does not shorten the wait
+        before = self.count("/v1/box/events")
+        self.until(lambda: self.count("/v1/box/events") > before)
+        self.assertEqual(self.share.status()["state"], "on")
+
+    def test_errors_that_end_sharing(self):
+        cases = {
+            (401, "bad_key"): False, (403, "not_allowed"): False,
+            (403, "unconfirmed"): False, (404, "not_found"): False,
+            (410, "sharing_ended"): False, (426, "update_needed"): True,
+        }  # fmt: skip
+        for (status, code), keeps_key in cases.items():
+            with self.subTest(code):
+                self.on()
+                self.hear()
+                self.cloud.plan("/v1/box/events", status, code)
+                self.until(lambda: self.share.status()["state"] == "ended")
+                now = self.share.status()
+                self.assertEqual((now["problem"], now["waiting"]), (code, 0))
+                saved = json.loads((self.root / "share.json").read_text())
+                self.assertEqual("station_key" in saved, keeps_key)
+                self.quiet_for(0.2)
+        # The same version stays quiet after a restart. A new one starts again.
+        self.share.close()
+        self.share = self.make()
+        self.quiet_for(0.2)
+        self.share.close()
+        self.sightings._station["app"] = "0.2.0"
+        self.share = self.make()
+        self.until(lambda: self.share.status()["state"] == "on")
+        self.assertEqual(self.share.status()["clips"], "off")
+
+    def test_errors_that_drop_a_message(self):
+        box = self.on()
+        for status, code in (
+            (400, "bad_request"),
+            (400, "unknown_field"),
+            (413, "too_large"),
+        ):
+            with self.subTest(code):
+                self.until(lambda: self.share.status()["waiting"] == 0)
+                self.share._next_events = time.monotonic() + 0.3
+                key = self.hear(at=int(time.time()) - self.window % 50)
+                self.cloud.plan("/v1/box/events", status, code)
+                self.until(lambda: self.share.status().get("problem") == code)
+                later = self.hear(B, at=int(time.time()) - self.window % 50)
+                self.until(lambda: later in box["sightings"])
+                self.assertNotIn(key, box["sightings"])
+
+    def test_errors_that_wait_and_try_again(self):
+        box = self.on()
+        key = self.hear()
+        for status, body in (
+            (503, None),
+            (500, b"<html>"),
+            (502, b""),
+            (418, b"{}"),
+            (404, b"<html>"),
+        ):
+            self.cloud.plan("/v1/box/events", status, "unavailable", body=body)
+        self.until(lambda: self.share.status()["state"] == "retrying")
+        self.until(lambda: not self.cloud.planned and key in box["sightings"])
+        self.until(lambda: self.share.status()["state"] == "on")
+
+    def test_backoff_grows_to_thirty_minutes(self):
+        waits = [Share._backoff(type("S", (), {"_retry": 60}), n) for n in range(12)]
+        self.assertTrue(60 <= waits[0] <= 72 and 120 <= waits[1] <= 144)
+        self.assertTrue(all(1800 <= w <= 2160 for w in waits[5:]))
+        self.assertEqual(Share.__init__.__kwdefaults__["every"], 120)
+        self.assertEqual(Share.__init__.__kwdefaults__["idle"], 600)
+
+    def test_a_long_gap_is_sent_once(self):
+        box = self.on()
+        self.cloud.always = (503, b"", {})
+        self.until(lambda: self.share.status()["state"] == "retrying")
+        self.share._state = self.share._state | {"since": 0}
+        now = int(time.time())
+        self.hear(at=now - 86400 - 5)  # too old by now
+        for i in range(450):
+            self.sightings.add(now - 86000 + i * 190, A if i % 2 else B)
+        self.assertEqual(self.share.status()["waiting"], 450)
+        self.cloud.always = None
+        self.until(lambda: len(box["sightings"]) >= 450)
+        self.until(lambda: self.share.status()["waiting"] == 0)
+        self.assertEqual((len(box["sightings"]), box["repeats"]), (450, 0))
+        sizes = [
+            len(json.loads(e[3])["sightings"])
+            for e in self.cloud.log
+            if e[1] == "/v1/box/events"
+        ]
+        self.assertLessEqual(max(sizes), 200)
+
+    def test_the_queue_is_limited(self):
+        self.on()
+        self.cloud.always = (503, b"", {})
+        self.share._state = self.share._state | {"since": 0}
+        now = int(time.time())
+        for i in range(1100):
+            self.sightings.add(now - 5000 + i, A)
+        self.assertEqual(self.share.status()["waiting"], 1000)
+
+    def test_fourteen_days_without_an_answer(self):
+        self.on()
+        self.hear()
+        self.cloud.always = (503, b"", {})
+        self.until(lambda: self.share.status()["state"] == "retrying")
+        self.offset = 13 * 86400
+        time.sleep(0.2)
+        self.assertEqual(self.share.status()["state"], "retrying")
+        self.offset = 14 * 86400 + 60
+        self.until(lambda: self.share.status()["state"] == "ended")
+        status = self.share.status()
+        self.assertEqual((status["problem"], status["waiting"]), ("no_answer", 0))
+        self.cloud.always = None
+        self.quiet_for()
+        self.offset = 0
+        self.assertIn("user_code", self.share.turn_on())
+
+    def test_trouble_inside_never_reaches_the_caller(self):
+        self.on()
+        with (
+            patch.object(Share, "_events", side_effect=MemoryError),
+            patch.object(share, "write_private", side_effect=OSError("disk full")),
+        ):
+            self.until(lambda: self.share.status()["state"] == "retrying")
+            self.offset = 15 * 86400
+            self.until(lambda: self.share.status()["state"] == "ended")
+        self.assertTrue(self.share._thread.is_alive())
+
+    # Clips
+
+    def test_clips_need_their_own_choice(self):
+        box = self.on()
+        key = self.hear(clip=True)
+        self.until(lambda: key in box["sightings"])
+        self.assertIsNone(self.sightings.clip(key))
+        self.share.set_clips(TEXT)
+        self.until(lambda: box["consent"] == TEXT)
+        consent = next(e for e in self.cloud.log if e[1] == "/v1/box/consent")
+        self.assertEqual(json.loads(consent[3]).keys(), example("consent").keys())
+        second = self.hear(B, clip=True)
+        self.until(lambda: second in box["clips"])
+        self.assertEqual(box["clips"], {second: CLIP})
+        self.assertNotIn(key, box["clips"])
+        put = next(e for e in self.cloud.log if e[0] == "PUT")
+        self.assertEqual(put[2]["X-Content-SHA256"], hashlib.sha256(CLIP).hexdigest())
+        self.assertEqual(self.share.status()["clips_text"], TEXT)
+
+    def test_clips_are_never_written_to_disk(self):
+        found = []
+        done = threading.Event()
+
+        def watch():
+            while not done.is_set():
+                for path in self.root.rglob("*"):
+                    try:
+                        data = path.read_bytes()
+                    except OSError:
+                        continue
+                    if b"RIFF" in data or len(data) > 20000 or CLIP[60:90] in data:
+                        found.append(path.name)
+
+        thread = threading.Thread(target=watch)
+        thread.start()
+        try:
+            box = self.on(clips=True)
+            self.cloud.plan("/v1/box/clips/", 503, "clips_paused")
+            keys = [self.hear(at=int(time.time()) - i, clip=True) for i in range(3)]
+            self.until(lambda: set(keys) <= box["clips"].keys())
+        finally:
+            done.set()
+            thread.join()
+        self.assertEqual(found, [])
+
+    def test_turning_clips_off_stops_at_once(self):
+        box = self.on(clips=True)
+        self.cloud.plan("/v1/box/clips/", 503, "clips_paused", 2)
+        key = self.hear(clip=True)
+        self.until(lambda: not self.cloud.planned)
+        self.share.set_clips(None)
+        self.assertEqual(self.share._accepted, {})
+        self.assertIsNone(self.sightings.clip(key))
+        self.until(lambda: box["consent"] is None)
+        self.share._next_clips = 0
+        time.sleep(0.3)
+        self.assertEqual((box["clips"], self.count("/v1/box/clips/")), ({}, 1))
+        self.share.set_clips(TEXT)  # on again does not bring the old one back
+        self.until(lambda: box["consent"])
+        time.sleep(0.3)
+        self.assertEqual(box["clips"], {})
+
+    def test_an_upload_under_way_is_cut(self):
+        self.on(clips=True)
+        held = threading.Event()
+        normal = self.cloud.put_clip
+
+        def hold(*args):
+            self.cloud.lock.release()
+            try:
+                held.wait(5)
+            finally:
+                self.cloud.lock.acquire()
+            return normal(*args)
+
+        self.cloud.put_clip = hold
+        self.hear(clip=True)
+        self.until(lambda: self.count("/v1/box/clips/"))
+        self.assertIsNotNone(self.share._live)
+        started = time.monotonic()
+        self.share.turn_off()
+        self.assertLess(time.monotonic() - started, 1)
+        self.until(lambda: self.share._live is None)
+        held.set()
+        self.assertEqual(self.share.status()["state"], "off")
+        self.quiet_for()
+
+    def test_pause_discards_waiting_clips(self):
+        box = self.on(clips=True)
+        self.sightings._hold = 0.3
+        key = self.hear(clip=True)
+        self.paused = True
+        self.until(lambda: key in box["sightings"])
+        self.paused = False
+        time.sleep(0.4)
+        self.assertEqual(box["clips"], {})
+
+    def test_clip_errors(self):
+        box = self.on(clips=True)
+        for status, code in (
+            (400, "bad_request"),
+            (404, "not_found"),
+            (413, "too_large"),
+        ):
+            with self.subTest(code):
+                before = self.count("/v1/box/clips/")
+                self.cloud.plan("/v1/box/clips/", status, code)
+                key = self.hear(at=int(time.time()) - self.window, clip=True)
+                self.until(lambda: self.count("/v1/box/clips/") > before)
+                time.sleep(0.2)
+                self.assertEqual(self.count("/v1/box/clips/"), before + 1)
+                self.assertNotIn(key, box["clips"])
+        with self.subTest("sighting_first"):
+            self.cloud.plan("/v1/box/clips/", 409, "sighting_first")
+            key = self.hear(at=int(time.time()) - self.window, clip=True)
+            self.until(lambda: key in box["clips"])
+            before = self.count("/v1/box/clips/")
+            for _ in range(2):
+                self.cloud.plan("/v1/box/clips/", 409, "sighting_first")
+            self.hear(at=int(time.time()) - self.window, clip=True)
+            self.until(lambda: not self.cloud.planned)
+            time.sleep(0.2)
+            self.assertEqual(self.count("/v1/box/clips/"), before + 2)
+        with self.subTest("daily_limit"):
+            self.cloud.plan("/v1/box/clips/", 429, "daily_limit", 3600)
+            key = self.hear(at=int(time.time()) - self.window, clip=True)
+            self.until(lambda: not self.cloud.planned)
+            later = self.hear(B)
+            self.until(lambda: later in box["sightings"])  # names carry on
+            self.assertNotIn(key, box["clips"])
+            self.share._next_clips = 0
+        with self.subTest("consent_needed"):
+            self.cloud.plan("/v1/box/clips/", 403, "consent_needed")
+            self.hear(at=int(time.time()) - self.window, clip=True)
+            self.until(lambda: self.share.status()["clips"] == "off")
+            self.assertEqual(self.share.status()["state"], "on")
+            self.assertFalse(self.sightings.wants("share"))
+
+    def test_sixty_clips_a_day_even_after_a_restart(self):
+        self.on(clips=True)
+        now = time.time()
+        with self.share._wake:
+            self.share._save(clips_sent=[now] * 59)
+        first = self.hear(at=int(now) - 1, clip=True)
+        self.until(lambda: self.cloud.clip(self.id, first))
+        self.hear(clip=True)
+        time.sleep(0.3)
+        self.assertEqual(self.count("/v1/box/clips/"), 1)
+        self.share.close()
+        self.share = self.make()
+        self.assertEqual(len(self.share._state["clips_sent"]), 60)
+
+    # Ending
+
+    def test_erase(self):
+        self.on(clips=True)
+        self.hear()
+        self.cloud.plan("/v1/box", 503, "unavailable")
+        self.share.turn_off(erase=True)
+        self.assertEqual(self.share.status()["state"], "off")
+        self.assertRaises(ValueError, self.share.turn_on)
+        self.until(lambda: self.id not in self.cloud.stations)
+        self.until(lambda: "erasing" not in self.share.status())
+        self.assertEqual(
+            json.loads((self.root / "share.json").read_text()), {"v": 1, "state": "off"}
+        )
+        self.assertFalse(self.sightings.wants())
+        self.quiet_for(0.2)
+
+    def test_off_then_erase(self):
+        self.on()
+        self.share.turn_off()
+        self.quiet_for(0.2)
+        self.assertIn(self.id, self.cloud.stations)
+        self.share.turn_off(erase=True)
+        self.until(lambda: self.id not in self.cloud.stations)
+
+    def test_denied_link(self):
+        self.cloud.deny(self.share.turn_on()["user_code"])
+        self.until(lambda: self.share.status()["state"] == "off")
+        self.assertEqual(self.share.status()["problem"], "denied")
+
+    def test_service_address(self):
+        for bad in (
+            "http://example.org",
+            "http://127.0.0.1:1",
+            "https://a:b@example.org",
+            "https://",
+            "ftp://x",
+            "https://x/?a=1",
+        ):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                Share(self.sightings, self.root, bad)
+        good = Share(self.sightings, self.root, "https://example.org/functions/v1/box/")
+        self.assertTrue(good._secure)
+        self.assertEqual(good._prefix, "/functions/v1/box")
+        with self.assertRaises(ValueError):
+            Share(
+                self.sightings, self.root, "http://localhost.evil.example", local=True
+            )
+
+    def test_published_hello_value(self):
+        sample = example("link-poll-reply")
+        self.share._state = {
+            "station_id": sample["station_id"],
+            "station_key": sample["station_key"],
+        }
+        proof = "b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd"
+        with (
+            patch.object(
+                share.secrets,
+                "token_hex",
+                return_value="ffeeddccbbaa99887766554433221100",
+            ),
+            patch.object(self.share, "_call", return_value={"v": 1, "proof": proof}),
+        ):
+            self.share._hello(0, self.share._state)
+        self.assertIsNotNone(self.share._checked)
+
+
+if __name__ == "__main__":
+    unittest.main()
