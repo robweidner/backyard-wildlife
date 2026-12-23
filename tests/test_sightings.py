@@ -81,6 +81,15 @@ class SightingTests(Base):
         self.s.add(self.now, B)
         self.assertNotIn("name", self.s.feed(self.now)["sightings"][1])
 
+    def test_station_name_is_plain_and_never_empty(self):
+        for given, shown in (
+            ("", "My backyard"),
+            ("\x00 ", "My backyard"),
+            ("A\nb", "Ab"),
+        ):
+            s = Sightings(self.root, NAMES, given, clock_ok=lambda: True)
+            self.assertEqual(s.feed(self.now)["station"]["name"], shown)
+
     def test_feed_limits_age_order_and_state(self):
         s = self.s
         s.add(self.now - 86400, A)

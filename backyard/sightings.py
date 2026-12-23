@@ -140,7 +140,11 @@ class Sightings:
             raise ValueError("Invalid sighting key")
         self.names = names
         self.clock_ok = clock_ok or Clock()
-        self._station = {"name": plain(station, 50), "app": app, "model": model}
+        self._station = {
+            "name": plain(station, 50) or "My backyard",
+            "app": app,
+            "model": model,
+        }
         self._paused = paused
         self._quiet = None
         self._hold = hold
