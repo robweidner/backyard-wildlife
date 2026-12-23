@@ -285,3 +285,9 @@ dialog::backdrop {
     font-size: 1.4rem;
   }
 }
+.notice,
+.why {
+  padding: 0.6rem 0.8rem;
+  border-left: 0.25rem solid #f6d98a;
+  background: #ffffff14;
+}

@@ -2,7 +2,8 @@
 
 It follows the station's side of docs/protocol.md strictly: an unknown field, a
 missing consent or a clip with one wrong byte is refused. It keeps everything in
-memory, listens on loopback and has no real accounts.
+memory, listens on loopback and has no real accounts. It also answers the requests
+of the sharing site, so the site can be tried without a real service.
 
     cloud = FakeCloud()
     ... point a station started with --simulate --fast at cloud.url ...
@@ -19,10 +20,15 @@ import threading
 import time
 from base64 import urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 HEADER = bytes.fromhex(
     "5249464624ee020057415645666d74201000000001000100"
     "007d000000fa0000020010006461746100ee0200"
+)
+PAGE = (Path(__file__).resolve().parent.parent / "docs/protocol.md").read_text()
+SENSITIVE = json.loads(
+    PAGE.split("<!-- example: sensitive-species -->\n```json\n")[1].split("```")[0]
 )
 STATION = {"name", "state", "last_heard", "app", "model"}
 
@@ -41,8 +47,13 @@ def shaped(value, needed, optional=()):
     return value
 
 
+def hint(email):
+    name, _, domain = email.partition("@")
+    return f"{name[:1]}…@{domain}"
+
+
 class FakeCloud:
-    def __init__(self, port=0):
+    def __init__(self, port=0, owners=(), on_mail=lambda email, code: None):
         self.lock = threading.RLock()
         self.links = {}  # device code: link
         self.stations = {}
@@ -50,6 +61,10 @@ class FakeCloud:
         self.planned = []  # (path prefix, reply) used once each, for faults
         self.always = None  # a reply for everything, while set
         self.next_after = 1
+        self.notice = None
+        self.owners, self.on_mail = set(owners), on_mail
+        self.codes, self.sessions = {}, {}  # email: code, token: email
+        self.site = "null"  # the one page address that may read replies
         self.now = time.time
         cloud = self
 
@@ -62,12 +77,18 @@ class FakeCloud:
             def handle_any(self):
                 cloud.handle(self)
 
-            do_GET = do_POST = do_PUT = do_DELETE = handle_any
+            do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = handle_any
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.handler = Handler
+        self.resume(port)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def resume(self, port=None):
+        """Listen again, at the same address after a close."""
+        address = ("127.0.0.1", self.server.server_port if port is None else port)
+        self.server = ThreadingHTTPServer(address, self.handler)
         self.server.daemon_threads = True
         self.server.handle_error = lambda *args: None  # a station may hang up
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(
             target=self.server.serve_forever, args=(0.02,), daemon=True
         )
@@ -80,10 +101,10 @@ class FakeCloud:
 
     # What a person would do on the sharing site.
 
-    def approve(self, user_code, hint="r…@example.com"):
+    def approve(self, user_code, hint="r…@example.com", owner=None):
         with self.lock:
             link = next(x for x in self.links.values() if x["user_code"] == user_code)
-            link |= {"status": "approved", "hint": hint}
+            link |= {"status": "approved", "hint": hint, "owner": owner}
 
     def deny(self, user_code):
         with self.lock:
@@ -103,7 +124,14 @@ class FakeCloud:
                 "station": station,
                 "clips_enabled": bool(box["consent"]),
                 "sightings": [
-                    s | {"clip": "ready" if s["id"] in box["clips"] else "none"}
+                    s
+                    | {
+                        "clip": "ready"
+                        if s["id"] in box["clips"]
+                        else "removed"
+                        if s["id"] in box["deleted_clips"]
+                        else "none"
+                    }
                     for s in rows
                     if now - 86400 < s["at"] <= now
                 ][-150:],
@@ -117,7 +145,100 @@ class FakeCloud:
         with self.lock:
             box = self.stations[station_id]
             box["clips"].pop(key, None)
-            box["deleted"].add(key)
+            box["deleted_clips"].add(key)
+
+    # The sharing site's side, for someone who signed in.
+
+    def person(self, request, path, body):
+        """Answer the site. Returns a status, bytes and a content type."""
+        value = json.loads(body) if body else {}
+        if path == "/functions/v1/sign-in":
+            email = value["email"]
+            known = any(email in box["people"] for box in self.stations.values())
+            if known or email in self.owners:
+                self.codes[email] = f"{secrets.randbelow(10**6):06}"
+                self.on_mail(email, self.codes[email])
+            return {"v": 1}  # the same answer for everyone
+        if path == "/auth/v1/verify":
+            email = value["email"]
+            if not value["token"] or self.codes.pop(email, None) != value["token"]:
+                raise Reject(403, "not_allowed")
+            token = secrets.token_urlsafe(24)
+            self.sessions[token] = email
+            return {
+                "access_token": token,
+                "refresh_token": "none",
+                "user": {"email": email},
+            }
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        email = self.sessions.get(token)
+        if email is None:
+            raise Reject(401, "not_paired")
+        if path == "/auth/v1/logout":
+            del self.sessions[token]
+            return {}
+        if match := re.fullmatch(
+            r"/storage/v1/object/authenticated/clips/([0-9a-f]{32})/([0-9a-f]{32})\.wav",
+            path,
+        ):
+            clip = self.member(match[1], email)["clips"].get(match[2])
+            if clip is None:
+                raise Reject(404, "not_found")
+            return clip
+        name = path.removeprefix("/rest/v1/rpc/")
+        if name == "accept_invitations":
+            for box in self.stations.values():
+                if email in box["people"]:
+                    box["people"][email] = False
+            return 0
+        if name == "my_stations":
+            return [
+                {
+                    "station_id": key,
+                    "name": box["station"].get("name", "New box"),
+                    "role": "owner" if box["owner"] == email else "viewer",
+                }
+                for key, box in self.stations.items()
+                if box["owner"] == email or email in box["people"]
+            ]
+        if name == "answer_link":
+            for link in self.links.values():
+                if link["user_code"].replace("-", "") == value["code"]:
+                    self.approve(link["user_code"], hint(email), email)
+                    return {}
+            raise Reject(404, "not_found")
+        key = value.get("station")
+        box = self.member(key, email)
+        if name == "feed":
+            return self.feed(key)
+        if box["owner"] != email:
+            raise Reject(403, "not_allowed")
+        if name == "people":
+            return [{"email": e, "invited": i} for e, i in box["people"].items()]
+        if name == "invite":
+            box["people"][value["email"]] = True
+        elif name == "remove_person":
+            box["people"].pop(value["email"], None)
+        elif name == "delete_clip":
+            self.delete_clip(key, value["sighting"])
+        elif name == "delete_clips":
+            for clip in list(box["clips"]):
+                self.delete_clip(key, clip)
+        elif name == "delete_sighting":
+            self.delete_clip(key, value["sighting"])
+            box["sightings"].pop(value["sighting"], None)
+            box["deleted"].add(value["sighting"])
+        elif name == "delete_station":
+            del self.stations[key]
+        else:
+            raise Reject(404, "not_found")
+        return {}
+
+    def member(self, key, email):
+        box = self.stations.get(key)
+        if box is None or (box["owner"] != email and email not in box["people"]):
+            raise Reject(404, "not_found")
+        return box
 
     # The station's side.
 
@@ -141,9 +262,21 @@ class FakeCloud:
                     reply = item[1]
                     break
             if reply is None:
+                path = request.path.partition("?")[0]
                 try:
-                    value = self.answer(request, body)
-                    reply = 200, json.dumps({"v": 1} | value).encode(), {}
+                    if request.command == "OPTIONS":
+                        reply = 204, b"", {}
+                    elif path.startswith("/v1/"):
+                        value = {"v": 1} | self.answer(request, body)
+                        reply = 200, json.dumps(value).encode(), {}
+                    else:
+                        value = self.person(request, path, body)
+                        kind = {"Cache-Control": "private, no-store"}
+                        if isinstance(value, bytes):
+                            kind["Content-Type"] = "audio/wav"
+                        else:
+                            value = json.dumps(value).encode()
+                        reply = 200, value, kind
                 except Reject as no:
                     error = {"code": no.code}
                     if no.wait:
@@ -152,7 +285,12 @@ class FakeCloud:
                     reply = no.status, text, {}
         status, data, headers = reply
         request.send_response(status)
-        for name, value in ({"Content-Type": "application/json"} | headers).items():
+        page = {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": self.site,
+            "Access-Control-Allow-Headers": "authorization, apikey, content-type",
+        }
+        for name, value in (page | headers).items():
             request.send_header(name, value)
         request.send_header("Content-Length", str(len(data)))
         request.end_headers()
@@ -199,6 +337,9 @@ class FakeCloud:
                 "sightings": {},
                 "clips": {},
                 "deleted": set(),
+                "deleted_clips": set(),
+                "owner": link.get("owner"),
+                "people": {},  # email: still only invited
                 "repeats": 0,
             }
             return {
@@ -256,6 +397,7 @@ class FakeCloud:
                 not re.fullmatch(r"[0-9a-f]{32}", item["id"])
                 or not now - 172800 < item["at"] <= now + 120
                 or item["id"] in box["deleted"]
+                or item["species"] in SENSITIVE
             ):
                 rejected.append(item["id"])
                 continue
@@ -268,13 +410,13 @@ class FakeCloud:
             "rejected": rejected,
             "next_after_s": self.next_after,
             "clips": "accepting",
-        }
+        } | ({"notice": self.notice} if self.notice else {})
 
     def put_clip(self, box, request, body):
         key = request.path.removeprefix("/v1/box/clips/")
         if not box["consent"]:
             raise Reject(403, "consent_needed")
-        if key in box["deleted"]:
+        if key in box["deleted"] | box["deleted_clips"]:
             raise Reject(404, "not_found")
         if key not in box["sightings"]:
             raise Reject(409, "sighting_first")

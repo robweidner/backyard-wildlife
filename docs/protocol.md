@@ -94,7 +94,7 @@ One clip is the exact three-second window that matched, resampled to 32,000 Hz.
 - Plain HTTP on TCP port 8780.
 - The name is `yardchorus-XXXX.local`, where `XXXX` belongs to one station. The IPv4 address also works. A browser treats the name and the address as different sites, so a pass given to one does not work on the other.
 - The station must refuse a request when:
-  - the sender is not on a private or link-local IPv4 address
+  - the sender is not on a private, link-local or loopback IPv4 address. Loopback is a browser on the station itself.
   - the `Host` header is missing, repeated, or not one of the station's own names and addresses with the port
   - it is a `POST` or `DELETE` and `Origin` is not the same address
 - The home door must not depend on `Sec-Fetch-Site`. Browsers leave it out on plain HTTP addresses.
@@ -197,12 +197,21 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
     "clips": "off",
     "clips_text": null,
     "waiting": 0,
-    "last_sent": 1782475140
+    "last_sent": 1782475140,
+    "problem": null,
+    "erasing": false,
+    "notice": null
   }
 }
 ```
 
-`sharing.state` is `off`, `linking`, `confirm`, `on`, `retrying` or `ended`.
+`sharing.state` is `off`, `linking`, `confirm`, `on`, `retrying` or `ended`. The page must tell the owner about these when they are present:
+
+- `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
+- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, and `not_erased` when 14 days passed before the cloud confirmed an erase.
+- `erasing` is true from `share-erase` until the cloud confirms it. Sharing cannot be turned on in that time.
+- `notice` is the cloud's closing notice, up to 500 characters of plain text.
+- While the state is `off`, `account_hint` is present only if the station still holds a key for a later erase.
 
 ## Cloud
 
@@ -210,11 +219,16 @@ All cloud requests use HTTPS with normal certificate checks. The station must no
 
 ### Linking a station
 
-1. The owner uses `share` with `on`. The station calls `POST /v1/link/start`.
+1. The owner uses `share` with `on`. The station calls `POST /v1/link/start` and passes `user_code`, `verify_url` and `expires_s` to the page.
 2. The station's page shows `user_code` and a link to the sharing site. The owner signs in there and approves the code.
 3. The station calls `POST /v1/link/poll` with `device_code` until it gets its station ID and key.
 4. **The station shows part of the approving account's address and waits.** The owner checks it and uses `share-confirm`. Until then the station sends nothing. This stops someone else from claiming the station.
 5. The station calls `POST /v1/box/confirm`. The cloud accepts sightings only after this.
+
+<!-- example: link-start -->
+```json
+{ "v": 1 }
+```
 
 <!-- example: link-start-reply -->
 ```json
@@ -226,6 +240,11 @@ All cloud requests use HTTPS with normal certificate checks. The station must no
   "expires_s": 600,
   "interval_s": 5
 }
+```
+
+<!-- example: link-poll -->
+```json
+{ "v": 1, "device_code": "Zk3v0m1Jt8xW5qYb7nRc2dLf9hGs4pKa6uEoTiVxQzM" }
 ```
 
 <!-- example: link-poll-reply -->
@@ -241,6 +260,17 @@ All cloud requests use HTTPS with normal certificate checks. The station must no
 
 `status` is `pending`, `approved`, `denied` or `expired`. The key is returned once. The cloud stores only its SHA-256 hash.
 
+`POST /v1/box/confirm` carries the headers described under [Sending sightings](#sending-sightings):
+
+<!-- example: box-confirm -->
+```json
+{ "v": 1 }
+```
+
+A successful `confirm`, `consent`, clip upload or `DELETE /v1/box` is answered with 200 or 204. The station ignores the content.
+
+**Turning sharing off** stops sending at once. The station keeps its key only so that the owner can still use `share-erase` later. It must not use the key for anything else. Turning sharing on again needs a new link.
+
 ### Checking the cloud before sending
 
 At each start and every 24 hours, before it sends its key, the station must check that the service knows it. This protects a station whose service address has passed to a stranger.
@@ -248,6 +278,20 @@ At each start and every 24 hours, before it sends its key, the station must chec
 1. The station sends `POST /v1/box/hello` with its `station_id` and a new random nonce, and no key.
 2. The cloud replies with `proof = HMAC-SHA256(key = SHA-256 of the station key, message)`. The message is three lines: `yc-cloud-1`, the station ID, the nonce.
 3. If the proof is wrong, the station must not send its key or any data.
+
+<!-- example: hello -->
+```json
+{
+  "v": 1,
+  "station_id": "0123456789abcdef0123456789abcdef",
+  "nonce": "ffeeddccbbaa99887766554433221100"
+}
+```
+
+<!-- example: hello-reply -->
+```json
+{ "v": 1, "proof": "b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd" }
+```
 
 Test values: with the station ID and key above and the nonce `ffeeddccbbaa99887766554433221100`, the proof is `b13f794f2c60ec0fba6e68fd57dc63dd164d48667f22945b92f080462e7a33cd`. The key for this HMAC is the 32 raw bytes of the hash, `ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0`.
 
@@ -290,12 +334,31 @@ Test values: with the station ID and key above and the nonce `ffeeddccbbaa998877
 ```
 
 - **This is the complete list of what is sent.** The cloud must reject an unknown field with `unknown_field`, so a mistake cannot quietly store more.
-- `station.name` is a nickname chosen for sharing. The page must suggest avoiding an address or surname.
+- `rejected` lists the `id` of each refused sighting, as `accepted` does. The station does not send those again.
+- `clips` is `accepting` or `paused`. The station uploads clips only while it is `accepting`.
+- Only birds heard after the owner confirmed the account are sent.
+- `station.name` is the station's own name, set on the station. The page must suggest avoiding an address or surname. A separate nickname for sharing is later work.
 - Send at most every 120 seconds when there is something new, and otherwise every 600 seconds to show the station is online. The cloud reports `offline` after 1,500 seconds.
 - At most 200 sightings and 64 KB in one request.
 - The cloud rejects a sighting more than 120 seconds in the future or more than 48 hours old. The station sends nothing until its clock is confirmed.
 - Without a connection the station keeps up to 24 hours of sightings, 1,000 at most, and drops the oldest first.
-- The station leaves out species on its sensitive-species list. The cloud applies the same list again.
+- The station leaves out species on its sensitive-species list. The cloud applies the same list again. This list is provisional and needs a review by someone who knows which birds are at risk in each region:
+
+<!-- example: sensitive-species -->
+```json
+[
+  "Centrocercus minimus",
+  "Dryobates borealis",
+  "Falco rusticolus",
+  "Grus americana",
+  "Gymnogyps californianus",
+  "Leuconotopicus borealis",
+  "Setophaga chrysoparia",
+  "Strix nebulosa",
+  "Strix occidentalis",
+  "Vireo atricapilla"
+]
+```
 
 ### Sending clips
 
@@ -376,6 +439,7 @@ Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256
 - Within version 1, replies may gain optional fields, and readers must ignore fields they do not know. Requests to the cloud may gain a field only after this page lists it.
 - A change that sends anything new from a home is a new choice for the owner. An update must not turn it on.
 - The cloud keeps accepting a version for at least 180 days after its replacement is released. After that it answers `update_needed`.
+- A station that stopped for `update_needed` starts sending names again once it is updated. Clips stay off until the owner chooses them again.
 
 ## Ending the service
 

@@ -41,8 +41,8 @@ ERRORS = {
     429: ("slow_down", "daily_limit"),
     503: ("unavailable", "clips_paused"),
 }
-# Provisional: birds whose place should not be shared. The protocol asks both
-# sides to use one list but does not give it yet.
+# Provisional: birds whose place should not be shared. docs/protocol.md has the
+# same list, and a test compares them.
 SENSITIVE = frozenset(
     {
         "Centrocercus minimus",
@@ -184,7 +184,8 @@ class Share:
                 state = "retrying"
             if self._link:
                 state = "confirm" if "station_id" in self._link else "linking"
-            source = self._link or (self._state if on else {})
+            # Without sharing, the account shows that a later erase is possible.
+            source = self._link or (self._state if "station_key" in self._state else {})
             result = {
                 "state": state,
                 "account_hint": source.get("account_hint"),
@@ -192,14 +193,12 @@ class Share:
                 "clips_text": self._state["clips_text"] if on else None,
                 "waiting": len(self._fill()) if on else 0,
                 "last_sent": self._state.get("last_sent") if on else None,
+                "problem": self._state.get("problem"),
+                "erasing": bool(self._state.get("erase")),
+                "notice": self._state.get("notice"),
             }
             if state == "confirm":
                 result["station_id"] = self._link["station_id"]
-            for extra in ("problem", "notice"):
-                if value := self._state.get(extra):
-                    result[extra] = value
-            if self._state.get("erase"):
-                result["erasing"] = True
             return result
 
     def turn_on(self):
@@ -306,7 +305,8 @@ class Share:
             "clips_text": None,
             "consent": None,
             "problem": problem,
-            "notice": None,
+            # A closing notice matters most once sharing has ended.
+            "notice": self._state.get("notice") if state == "ended" else None,
         }
         self._sightings.keep_clips("share", False)
         self._fresh()
@@ -358,7 +358,7 @@ class Share:
             self._failures += 1
             age = self._now() - self._state.get("valid", self._now())
             if age > GIVE_UP:
-                self._end("no_answer")
+                self._end("not_erased" if self._state.get("erase") else "no_answer")
             return max(delay, wait)
 
     def _step(self, turn):

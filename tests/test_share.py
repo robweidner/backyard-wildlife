@@ -125,6 +125,7 @@ class ShareTests(unittest.TestCase):
         self.assertEqual(self.share.status(), {
             "state": "off", "account_hint": None, "clips": "off",
             "clips_text": None, "waiting": 0, "last_sent": None,
+            "problem": None, "erasing": False, "notice": None,
         })  # fmt: skip
         self.assertFalse((self.root / "share.json").exists())
         self.assertRaises(ValueError, self.share.set_clips, TEXT)
@@ -276,7 +277,7 @@ class ShareTests(unittest.TestCase):
             for _ in range(3):
                 self.cloud.plan("/v1/box/events", 200, body=json.dumps(reply).encode())
             self.until(lambda: not self.cloud.planned)
-            self.until(lambda: "notice" in self.share.status())
+            self.until(lambda: self.share.status()["notice"])
             status = self.share.status()
             self.assertEqual((status["state"], status["clips"]), ("on", "off"))
             self.assertLessEqual(len(status["notice"]), 500)
@@ -586,9 +587,11 @@ class ShareTests(unittest.TestCase):
         self.cloud.plan("/v1/box", 503, "unavailable")
         self.share.turn_off(erase=True)
         self.assertEqual(self.share.status()["state"], "off")
+        self.assertTrue(self.share.status()["erasing"])
         self.assertRaises(ValueError, self.share.turn_on)
         self.until(lambda: self.id not in self.cloud.stations)
-        self.until(lambda: "erasing" not in self.share.status())
+        self.until(lambda: not self.share.status()["erasing"])
+        self.assertIsNone(self.share.status()["account_hint"])
         self.assertEqual(
             json.loads((self.root / "share.json").read_text()), {"v": 1, "state": "off"}
         )
@@ -600,8 +603,27 @@ class ShareTests(unittest.TestCase):
         self.share.turn_off()
         self.quiet_for(0.2)
         self.assertIn(self.id, self.cloud.stations)
+        # The account stays visible while an erase is still possible.
+        self.assertEqual(self.share.status()["account_hint"], "r…@example.com")
         self.share.turn_off(erase=True)
         self.until(lambda: self.id not in self.cloud.stations)
+
+    def test_an_erase_that_is_never_confirmed(self):
+        self.on()
+        self.cloud.always = (503, b"", {})
+        self.share.turn_off(erase=True)
+        self.offset = 15 * 86400
+        self.until(lambda: self.share.status()["state"] == "ended")
+        status = self.share.status()
+        self.assertEqual((status["problem"], status["erasing"]), ("not_erased", False))
+
+    def test_the_closing_notice_stays_after_the_end(self):
+        self.on()
+        self.cloud.notice = "Sharing ends in June."
+        self.until(lambda: self.share.status()["notice"] == "Sharing ends in June.")
+        self.cloud.plan("/v1/box/events", 410, "sharing_ended")
+        self.until(lambda: self.share.status()["state"] == "ended")
+        self.assertEqual(self.share.status()["notice"], "Sharing ends in June.")
 
     def test_denied_link(self):
         self.cloud.deny(self.share.turn_on()["user_code"])

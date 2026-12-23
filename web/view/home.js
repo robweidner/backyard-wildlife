@@ -352,8 +352,30 @@ function showSettings(now, name, message = "") {
 }
 
 let link = null; // the code shown while an account is being linked
+const REASONS = {
+  sharing_ended: "The sharing service ended sharing for this box.",
+  bad_key: "The sharing service no longer accepts this box.",
+  not_found: "The sharing service no longer has this box.",
+  not_allowed: "The sharing service refused this box.",
+  unconfirmed: "The sharing service did not get this box's confirmation.",
+  update_needed: "The box needs an update before it can share. Bird names are then shared again by themselves. Sound clips stay off.",
+  no_answer: "The sharing service did not answer for 14 days, so the box stopped trying.",
+  not_erased: "The sharing service did not confirm the deletion for 14 days, so the box stopped asking. What was shared may still be online. Sign in to the sharing site to delete it.",
+  denied: "The code was refused on the sharing site.",
+  expired: "The code ran out before anyone approved it.",
+  consent_needed: "The sharing service needs you to agree to sound clips again.",
+};
 function sharing(share, { act, set, again, name }) {
-  const part = (...parts) => el("section", {}, el("h2", {}, "Sharing outside your home"), ...parts);
+  const why = share.problem ? (REASONS[share.problem] ?? `The sharing service refused something (${share.problem}).`) : null;
+  const part = (...parts) =>
+    el(
+      "section",
+      { id: "sharing" },
+      el("h2", {}, "Sharing outside your home"),
+      share.notice ? el("p", { class: "notice" }, "Message from the sharing service: " + share.notice) : null,
+      why ? el("p", { class: "why" }, why) : null,
+      ...parts,
+    );
   const start = act("Turn on sharing", async () => {
     const agreed = await ask({
       title: "Share this box's birds?",
@@ -435,12 +457,27 @@ function sharing(share, { act, set, again, name }) {
               });
               if (agreed && (await change("share-clips", CONSENT))) await again();
             }),
+        el("h3", {}, "Stopping"),
+        el("p", {}, "Turning off stops sending. What was already shared stays online until its time is up or you delete it. The box keeps its key only so that you can delete everything later. Turning sharing on again needs a new code."),
         el("div", { class: "row" }, off, erase),
       );
     }
     case "ended":
-      return part(el("p", {}, "Sharing has ended. The box keeps working at home."), start);
+      return part(
+        el("p", {}, "Sharing has ended. The box keeps working at home."),
+        start,
+      );
     default:
+      if (share.erasing)
+        return part(
+          el("p", {}, "Off. The box has asked the sharing service to delete everything, and the service has not confirmed it yet. The box keeps asking. You can turn sharing on again after that."),
+        );
+      if (share.account_hint)
+        return part(
+          el("p", {}, `Off. No birds or sounds are sent. What was shared with ${share.account_hint} stays online until its time is up or you delete it.`),
+          el("p", {}, "The box keeps its key only so that you can delete everything here. Turning sharing on again needs a new code."),
+          el("div", { class: "row" }, start, erase),
+        );
       return part(el("p", {}, "Off. Nothing leaves your home."), start);
   }
 }

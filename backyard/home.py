@@ -52,6 +52,9 @@ SHARING = (
     "clips_text",
     "waiting",
     "last_sent",
+    "problem",
+    "erasing",
+    "notice",
     "station_id",
 )
 OFF = {
@@ -61,6 +64,9 @@ OFF = {
     "clips_text": None,
     "waiting": 0,
     "last_sent": None,
+    "problem": None,
+    "erasing": False,
+    "notice": None,
 }
 
 
@@ -453,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
 class Home:
     def __init__(self, sightings, folder, share, port, host):
         self._door = Door(sightings, folder, share, (host, port))
-        self.port = self._door.server_port
+        self.port, self._host = self._door.server_port, host
         self.name = self._door.name
         self.new_card = self._door.passes.new_card
         self._thread = threading.Thread(
@@ -463,7 +469,8 @@ class Home:
 
     @property
     def url(self):
-        return f"http://{address()}:{self.port}/"
+        host = address() if self._host == "0.0.0.0" else self._host
+        return f"http://{host}:{self.port}/"
 
     def close(self):
         self._door.shutdown()

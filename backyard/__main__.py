@@ -92,7 +92,8 @@ def doors(args, sightings, folder):
     def start_home():
         from . import home
 
-        door = home.start(sightings, folder, share, args.home_port)
+        host = "127.0.0.1" if args.fast else "0.0.0.0"
+        door = home.start(sightings, folder, share, args.home_port, host=host)
         opened.append(door)
         print("Home viewing is open on this network at", door.url, flush=True)
         if door.new_card and sys.stdout.isatty():
@@ -269,7 +270,7 @@ def main():
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Shorten every wait for tests, only with --simulate",
+        help="Shorten every wait and stay on this computer, only with --simulate",
     )
     args = parser.parse_args()
     if args.fast and not args.simulate:
