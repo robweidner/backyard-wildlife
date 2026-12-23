@@ -66,7 +66,7 @@ Wait a few seconds for the first fresh microphone reading. Closing the browser l
 
 | Option | What changes |
 | --- | --- |
-| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. This triples the processing. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. They also pause for a minute after a window takes more than two seconds. |
+| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. This triples the processing. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. They are also skipped whenever they would not finish before the next window is ready, and they pause for a minute after a window takes more than two seconds. |
 | `--threads N` | Use one to four processor threads for the audio model. The default is two. |
 | `--timing` | Print the analysis time for every 100 windows in the terminal. |
 | `--clips` | Keep up to 48 repeated bird matches and 12 dog samples in memory. Allow playback in the browser. A quiz appears when there are three illustrated species and at least one playable bird. |
@@ -84,7 +84,7 @@ The station checks for new conditions about every 15 minutes. It shows the readi
 
 ### What counts
 
-The station captures 48 kHz audio and converts each three-second window to the 32 kHz the model expects. A bird counts only if the geo model gives it a seasonal score of at least 0.1 at your coordinates. A single audio score of at least 90% can appear on the display. Otherwise the same species needs two scores of at least 70% in separate windows 3 to 30 seconds apart. A human score above 20% discards the window. Only a repeated full-window winner is eligible for a bird recording.
+The station captures 48 kHz audio and converts each three-second window to the 32 kHz the model expects. A bird counts only if the geo model gives it a seasonal score of at least 0.1 at your coordinates. A single audio score of at least 90% can appear on the display. Otherwise the same species needs two scores of at least 70% in separate windows 3 to 30 seconds apart. A human score above 20% discards the window. A bird recording or quiz clip also needs the bird to be the highest-scoring sound of the whole window, both times. A cardinal under a louder dog can appear on the display, but its clip is not saved as a cardinal.
 
 These numbers are provisional. They were set for BirdNET+ V3.0 from one clean example recording and generated noise, without labeled yard recordings. Scores are model output, not the probability that a match is correct. We make no accuracy claim for this model in a yard until [a labeled comparison](docs/birdnet3.md) supports one. Additional detections stay in the log as metadata. The guide includes 22 illustrated species and falls back to the scientific name for others.
 
@@ -100,7 +100,7 @@ A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up t
 
 ## Updates and removal
 
-For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. A station that listened with v0.1.1 or earlier must run `--fetch-models` again, because this version uses different model files. The earlier files in the models folder are no longer read and can be removed. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
+For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. A station that listened with v0.1.1 or earlier must run `--fetch-models` again, because this version uses different model files. The earlier files in the models folder are no longer read. Keep them if you may go back to v0.1.1, which cannot listen without them. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
 
 To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
 

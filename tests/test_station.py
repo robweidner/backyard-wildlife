@@ -216,8 +216,10 @@ class StationTests(unittest.TestCase):
         ):
             self.station.run()
         self.assertEqual(
-            [call.args[-1] for call in scan.call_args_list], [False, False, True]
+            [call.args[3] for call in scan.call_args_list], [False, False, True]
         )
+        # Extra passes must fit before the next window is complete.
+        self.assertEqual([call.args[4] for call in scan.call_args_list[1:]], [103, 106])
         packet = self.station.snapshot("/matches", self.now)
         self.assertEqual([r[1] for r in packet["events"]], [A, B])
 
@@ -244,7 +246,7 @@ class StationTests(unittest.TestCase):
         ):
             s.run()
         self.assertEqual(
-            [call.args[-1] for call in scan.call_args_list], [False, False, True, True]
+            [call.args[3] for call in scan.call_args_list], [False, False, True, True]
         )
 
     def test_timing_summary_goes_to_the_terminal_only_on_request(self):

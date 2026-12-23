@@ -22,7 +22,7 @@ The station uses the FP32 files. The FP16 files are half the size, but LiteRT ca
 
 `backyard/overlap.py` holds every threshold: the speech line (0.2), the hint score (0.5), the dog and squirrel score (0.6), the repeat score (0.7), the single-window score (0.9) and the seasonal score (0.1). The earlier values were chosen for BirdNET 2.4 and do not carry over. On one 120-second example recording the two models scored the same windows very differently: the best local bird per window had a median score of 0.25 with BirdNET 2.4 and 0.72 with BirdNET+ V3.0, and neither model scored anything above 0.9.
 
-The current values rest on that one recording and on generated wind, water, hum, voice-like and music-like sound, where no local bird scored above 0.15. Generated sound is not a yard. Treat the values as a starting point.
+The current values rest on that one recording and on generated wind, water, hum, voice-like and music-like sound, where no local bird scored above 0.15. The generated voice-like windows are rejected as speech before any bird rule applies, so they show nothing about birds. They are synthetic and are not a test with a real voice. Generated sound is not a yard. Treat the values as a starting point.
 
 To set them properly, collect audio with listening notes:
 
@@ -49,7 +49,7 @@ python -m tools.bench --windows 100 --overlap --threads 4
 
 On a slow board add `--seconds 300` to stop a run early and report the windows that finished.
 
-Each run prints the time per three-second window, memory and the processor temperature where the board reports one. A window must finish well inside three seconds. The live listener stops when analysis falls 2.8 seconds behind, and it drops the extra passes for a minute after any window above two seconds.
+Each run prints the time per three-second window, memory and the processor temperature where the board reports one. A window must finish well inside three seconds. The live listener stops when analysis falls 2.8 seconds behind, it starts an extra pass only if the remaining passes should finish before the next window is ready, and it drops the extra passes for a minute after any window above two seconds. The benchmark has no such deadline and always runs every pass, so its `--overlap` times show the full cost. A run also lists the windows it rejected as speech, which were not scored for birds.
 
 For heat and power, pace the windows as live listening does and run for an hour with the display on. Read power from an inline USB meter.
 
@@ -65,10 +65,10 @@ python -m backyard --listen --device plughw:CARD=Device,DEV=0 \
 grep -c '^timing' "$HOME/timing.log"
 ```
 
-A day has 28,800 windows, so close to 288 timing lines. Windows skipped for playback, clipping or speech are not timed. If the listener stopped, its last message says why. With `--weather`, disconnect the network for ten minutes during the run and confirm that listening continues and the weather returns afterwards.
+A day has 28,800 windows, so close to 288 timing lines. Windows skipped for playback or clipping are not timed. Windows rejected as speech are timed, and they end at the pass that heard the voice, so with `--overlap` a talkative day makes the median look faster than a full three passes. If the listener stopped, its last message says why. With `--weather`, disconnect the network for ten minutes during the run and confirm that listening continues and the weather returns afterwards.
 
 ## Move an existing station
 
-A station that already listens with v0.1.1 needs the new model files. Stop the listener, switch to the new version, then run `--fetch-models` once. Start listening only after the four files verify. The earlier model files stay in `~/.local/share/backyard-wildlife/models` until you remove them. The saved log and sound choices are kept.
+A station that already listens with v0.1.1 needs the new model files. Stop the listener, switch to the new version, then run `--fetch-models` once. Start listening only after the four files verify. The earlier model files stay in `~/.local/share/backyard-wildlife/models` until you remove them. Keep them for as long as you may roll back: v0.1.1 cannot listen without them, and a rollback does not download them again. The saved log and sound choices are kept.
 
 The Python packages are unchanged, so the [optional updater](updates.md) would treat a patch release with this change as installable. It does not download models. A station updated that way would stop listening with a missing model message until someone runs `--fetch-models`.

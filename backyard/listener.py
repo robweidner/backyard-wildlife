@@ -19,7 +19,8 @@ from . import audio, models, overlap
 
 DAY = 86400
 # A window arrives every three seconds and capture fails once analysis lags by
-# 2.8 seconds. Above this the extra passes rest so one slow window cannot stop it.
+# 2.8 seconds. Extra passes start only if they should finish before the next
+# window is complete. Above this they also rest for a minute.
 SLOW = 2.0
 
 
@@ -330,7 +331,7 @@ class Listener:
                         extra = self.args.overlap and not self.hot and not self.rest
                         started = time.monotonic()
                         speech, winner, birds, animal = overlap.analyze(
-                            model, pcm, week(utc), extra
+                            model, pcm, week(utc), extra, end + 3
                         )
                         self.pace(time.monotonic() - started, extra, temp)
                         if speech:

@@ -139,9 +139,10 @@ class ModelTests(unittest.TestCase):
             text = path.read_text()
             for old in ("V2.4", "V2_4", "Nachtzuster", "MData_Model", "Model_FP16"):
                 self.assertNotIn(old, text, path.name)
-        self.assertNotIn(
-            "NC", re.findall(r"CC BY[-A-Z]*", (ROOT / "NOTICE").read_text())
-        )
+        notice = (ROOT / "NOTICE").read_text()
+        for text in (notice, "weights under CC BY-NC-SA 4.0", "Non-Commercial use"):
+            found = re.findall(r"CC BY-NC|non-?commercial", text, re.IGNORECASE)
+            self.assertEqual(bool(found), text is not notice, text[:40])
 
     def test_verify_checks_presence_size_and_digest(self):
         good = self.root / "good"
@@ -188,8 +189,21 @@ class ModelTests(unittest.TestCase):
             served["https://example.invalid/y/b"] = b"second"
             models.fetch()
             models.fetch()
+            self.assertEqual(sorted(os.listdir(data)), ["a", "b"])
+            self.assertEqual(asked.count("https://example.invalid/x/a"), 1)
+
+            # A damaged file is replaced, but only by a download that verified.
+            (data / "a").write_bytes(b"f1rst")
+            served["https://example.invalid/x/a"] = b"wrong"
+            with self.assertRaisesRegex(ValueError, "content"):
+                models.fetch()
+            self.assertEqual((data / "a").read_bytes(), b"f1rst")
+            served["https://example.invalid/x/a"] = b"first"
+            (data / "b").write_bytes(b"cut")
+            models.fetch()
+            self.assertEqual((data / "a").read_bytes(), b"first")
+            self.assertEqual((data / "b").read_bytes(), b"second")
         self.assertEqual(sorted(os.listdir(data)), ["a", "b"])
-        self.assertEqual(asked.count("https://example.invalid/x/a"), 1)
         self.assertEqual(data.stat().st_mode & 0o777, 0o700)
 
     def test_resampling_keeps_pitch_level_and_timing(self):
