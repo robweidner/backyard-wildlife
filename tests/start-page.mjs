@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 const start = new URL("../docs/start/index.html", import.meta.url);
 const repo = "https://github.com/robweidner/backyard-wildlife";
 const release = repo + "/blob/v0.1.1";
+const sourceZip =
+  repo + "/releases/download/v0.1.1/backyard-wildlife-v0.1.1-source.zip";
 const destinations = [
   repo + "/releases/tag/v0.1.1",
-  repo + "/releases/download/v0.1.1/backyard-wildlife-v0.1.1-source.zip",
+  sourceZip,
   repo + "/issues",
   repo + "/issues/14",
   repo + "/issues/17",
@@ -58,6 +60,9 @@ export async function checkStartPage(browser) {
     [...new Set(links.filter((url) => !url.startsWith(start.href + "#")))].sort(),
     [...destinations, new URL("demo.jpg", start).href].sort(),
   );
+  for (const section of ["#demo", "#setup"]) {
+    assert.equal(await page.locator(`${section} a[href="${sourceZip}"]`).count(), 1);
+  }
   const images = await page.locator("img").all();
   assert.ok(images.length);
   for (const image of images) {
@@ -76,10 +81,10 @@ export async function checkStartPage(browser) {
     const details = await part.locator("p").allInnerTexts();
     assert.equal(details.length, 2);
     assert.ok(details.every((text) => text.trim()));
-    assert.match(
-      await part.locator("time").getAttribute("datetime"),
-      /^\d{4}-\d\d-\d\d$/,
-    );
+    const date = part.locator("time");
+    const checked = await date.getAttribute("datetime");
+    assert.match(checked, /^\d{4}-\d\d-\d\d$/);
+    assert.equal(await date.innerText(), checked);
   }
   assert.match(await page.locator("#parts").innerText(), /screen.*optional/i);
   assert.equal(await page.locator("form").count(), 0);
