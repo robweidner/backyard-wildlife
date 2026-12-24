@@ -2,7 +2,7 @@
 
 Through v0.1.1 the station listened with BirdNET 2.4, whose weights are licensed for non-commercial use. It now uses the BirdNET+ V3.0 audio model and the BirdNET+ Geomodel V4.0. The BirdNET team publishes both under the Apache License 2.0 with an acceptable use policy. The links are in the [README](../README.md#credits-and-terms).
 
-The change is tested on a desktop processor only. Nothing here has run on a Raspberry Pi or against labeled yard recordings yet. This page says what changed, what is still provisional and how to measure it.
+Speed and memory were measured on a desktop processor and on one 2 GB Raspberry Pi 4, with generated sound. Nothing here has listened through a microphone on a Raspberry Pi or been checked against labeled yard recordings yet. This page says what changed, what is still provisional, what was measured and how to measure your own board.
 
 ## What changed
 
@@ -35,6 +35,33 @@ To set them properly, collect audio with listening notes:
 Until such a comparison exists, do not describe this model as more accurate in a yard than the earlier one. The BirdNET team reports results on annotated soundscapes, which are not yard microphones.
 
 The two-bird comparison in [overlap.md](overlap.md) was measured with BirdNET 2.4 and needs the same treatment before the extra passes are recommended for this model.
+
+## Measured on a Raspberry Pi 4
+
+One board was timed with the benchmark described under [Measure a board](#measure-a-board): a 2 GB Raspberry Pi 4 in a case with a fan (Model B Rev 1.5, 1,847 MB usable), with Debian 13 and Python 3.13.5, at commit `d65a541`. Each run scored 60 generated three-second windows back to back.
+
+| Run | Median per window | 95% under | Slowest | Peak memory of the benchmark | Processor temperature |
+| --- | --- | --- | --- | --- | --- |
+| 2 threads, one pass | 0.76 s | 0.79 s | 0.80 s | 845 MB | 37 to 49 °C |
+| 2 threads, `--overlap` | 2.29 s | 2.33 s | 2.36 s | 856 MB | up to 52 °C |
+| 4 threads, one pass | 0.63 s | 0.68 s | 0.69 s | 856 MB | up to 56 °C |
+| 4 threads, `--overlap` | 1.87 s | 1.92 s | 1.95 s | 856 MB | up to 58 °C |
+
+The board did not throttle. Other software on the board used 505 MB before the first run. The lowest free memory on the whole board during the runs was 917 MB. The full-screen bird page was closed and no station was listening during these runs.
+
+What this shows, read against the listener's timing rules:
+
+- One pass at the default two threads took about a quarter of the three seconds a window lasts. That keeps up with a lot of room.
+- With `--overlap` at two threads, 53 of the 60 windows took more than two seconds. The live listener would still start the extra passes, because three passes of about 0.76 s should finish before the next window is ready. The window would then cross the two-second line, and the listener would drop the extra passes for the next 20 windows. On this board that leaves about one window in 21 with the extra passes. No audio is lost, but `--overlap` does little there.
+- With `--overlap` and `--threads 4`, every window finished under two seconds, by 0.05 to 0.13 s. That is little headroom. A warmer board, a busier board or one slower window could cross the line.
+
+What this does not show:
+
+- It does not cover a station that shows its bird page on a 2 GB board. The memory figures above were taken with that page closed.
+- It does not cover live listening with a microphone, a full day of listening, a case without a fan, a Pi 5 or a 4 GB board.
+- The benchmark ran at a lower priority than the other software on the board, so its times can be slower than a listener at normal priority would see.
+- The sound was generated, so these runs say nothing about accuracy.
+- It is one board and 60 windows per run. Treat the times as a first reading.
 
 ## Measure a board
 

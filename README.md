@@ -37,7 +37,7 @@ If the browser needs a gesture, tap **Tap for sound**. For hands-free playback, 
 
 ## Listen on a Pi
 
-Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. The listening model uses about 0.9 GB of memory on a desktop processor. It has not yet been measured on a Raspberry Pi. Plan for a Pi 4 or Pi 5 with 4 GB or more, and [time it on your board](docs/birdnet3.md) before relying on it. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.
+Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. The listening model uses about 0.9 GB of memory. On a 2 GB Raspberry Pi 4 in a case with a fan, [a benchmark with generated sound](docs/birdnet3.md#measured-on-a-raspberry-pi-4) took about 0.8 seconds per three-second window with one pass and left about 0.9 GB free with the bird page closed. A 2 GB board that also shows the bird page, live listening with a microphone and a full day have not been measured. Plan for a Pi 4 or Pi 5 with 4 GB or more, and [time it on your board](docs/birdnet3.md#measure-a-board) before relying on it. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.
 
 On Raspberry Pi OS with Python 3.11 or 3.13, install the tools and keep the virtual environment outside the checkout.
 
@@ -62,11 +62,13 @@ python -m backyard --listen --device plughw:CARD=Device,DEV=0 \
   --latitude 40 --longitude -75 --name "Garden" --overlap
 ```
 
+On a Pi 4, `--overlap` does little unless you also add `--threads 4`. See [what was measured](docs/birdnet3.md#measured-on-a-raspberry-pi-4).
+
 Wait a few seconds for the first fresh microphone reading. Closing the browser leaves the listener running. **Press Ctrl+C in the terminal to stop listening.** Creating the empty file `~/.local/state/backyard-wildlife/PAUSE` also stops live capture and blocks the next start. Move it aside and start a new session to resume.
 
 | Option | What changes |
 | --- | --- |
-| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. This triples the processing. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. They are also skipped whenever they would not finish before the next window is ready, and they pause for a minute after a window takes more than two seconds. |
+| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. This triples the processing. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. They are also skipped whenever they would not finish before the next window is ready, and they pause for a minute after a window takes more than two seconds. On the one Pi 4 measured, three passes took about 2.3 seconds with the default two threads, so the extra checks would rest for most windows. With `--threads 4` they took just under two seconds, with little room to spare. |
 | `--threads N` | Use one to four processor threads for the audio model. The default is two. |
 | `--timing` | Print the analysis time for every 100 windows in the terminal. |
 | `--clips` | Keep up to 48 repeated bird matches and 12 dog samples in memory. Allow playback in the browser. A quiz appears when there are three illustrated species and at least one playable bird. |
