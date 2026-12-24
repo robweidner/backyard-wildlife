@@ -60,6 +60,9 @@ SENSITIVE = frozenset(
 )
 
 
+ASKED = b"asked"  # in share.off: the household was asked for its consent again
+
+
 class Refused(Exception):
     """A well-formed error from the service."""
 
@@ -83,6 +86,23 @@ def text(value, pattern):
     if not isinstance(value, str) or not re.fullmatch(pattern, value):
         raise ValueError("Unexpected reply")
     return value
+
+
+def keep_off(folder):
+    """Turn sharing and clips off while no Share runs, for its next start.
+
+    Its key stays, so the owner can still have everything deleted.
+    """
+    path, note = folder / "share.json", folder / "share.off"
+    if read_private(note) is not None:
+        return
+    try:
+        saved = read_private(path)
+        if saved is None or json.loads(saved)["state"] == "off":
+            return
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass  # what cannot be read counts as on
+    write_private(note, ASKED)
 
 
 class Share:
@@ -164,7 +184,8 @@ class Share:
             except Exception:
                 pass  # start with sharing off instead
         self._state = self._kept(saved)
-        self._stop("off", "not_saved")
+        asked = self._noted == ASKED and "station_key" in self._state
+        self._stop("off", "asked_again" if asked else "not_saved")
         self._keep()
 
     def _kept(self, saved):

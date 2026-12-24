@@ -74,6 +74,30 @@ Wait a few seconds for the first fresh microphone reading. Closing the browser l
 | `--weather` | Show the temperature and sky conditions. Tap the temperature for wind, humidity and the time of the reading. |
 | `--photos DIR` | Use your own local `sunset.jpg`. Optional matching `dawn.png`, `noon.png`, `dusk.png` and `night.png` blend as the sun moves. Keep each image under 20 MB outside the repo. Without images a landscape follows the sun. |
 
+Add `--no-` in front of a choice, for example `--no-clips`, to turn off one that is saved.
+
+### Keep your settings
+
+The station can read its settings from `~/.local/state/backyard-wildlife/settings.json`, so `python -m backyard --listen` is enough. Anything you type still wins for that run.
+
+```json
+{
+  "v": 1,
+  "name": "Garden",
+  "latitude": 40.0,
+  "longitude": -75.0,
+  "zone": "America/New_York",
+  "device": "plughw:CARD=Device,DEV=0",
+  "consent": { "at": 1782475200, "text": "2026-12-draft-4" },
+  "overlap": true
+}
+```
+
+- **`consent` is needed whenever this file exists.** `at` is when the household agreed, in seconds since 1970 (`date +%s` prints the time now). `text` is the version of the text they agreed to. The text is in `web/view/setup.js`, and its version is `CONSENT` in `backyard/settings.py`. Read the text with everyone at home first. After an update with a new text, ask again and change this entry. Without it the microphone stays off, even if everything else is there or typed.
+- `overlap`, `clips`, `bats`, `weather` and `home` are off unless they are `true`. `home` lets [paired phones and tablets](#watch-on-a-phone-or-tablet-unreleased) on your network watch. Agreeing to listening does not turn it on. `photos` is the full path of a folder.
+- The location is rounded to 0.1 degrees.
+- Make the file private with `chmod 600`. The station refuses a file that others can read, a link, or a damaged file. It then says what is wrong and leaves the microphone off.
+
 ### Local weather
 
 Add `--weather` to the `--listen` command to enable estimates from [Open-Meteo](https://open-meteo.com/). The free service is for [non-commercial use](https://open-meteo.com/en/terms). Data are available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The display rounds values and converts units. Tap the temperature to switch between °F and °C.
@@ -88,10 +112,22 @@ The station checks for new conditions about every 15 minutes. It shows the readi
 
 It has two separate parts:
 
-- **Home viewing.** `--home` serves a second page on port 8780 for devices on your own network. The first device pairs with a card code that the station creates. Others join with an eight-digit code. Bird sounds on these screens are a separate choice, off at first. Home traffic is plain HTTP. Someone already on your Wi-Fi who can intercept it could read the page or copy a device's access. Changes also need the card code.
+- **Home viewing.** `--home` serves a second page on port 8780 for devices on your own network. The first device pairs with a card code that the station creates. Others join with an eight-digit code. Bird sounds on these screens are a separate choice, off at first. Home traffic is plain HTTP. Someone already on your Wi-Fi who can intercept it could read the page or copy a device's access. A connected device can also pause a station that runs as a service. Starting it again and every other change also need the card code.
 - **Sharing.** `--home --share-url ADDRESS` lets the owner link the station to a sharing service from the settings page. Nothing is sent until the owner turns sharing on and confirms the account. It then sends bird names, the times they were heard, and the station's name, state, last reading and software versions. Sound clips are a second choice, also off. The [station protocol](docs/protocol.md) lists everything that is sent.
 
 **Shared clips can contain voices.** The station looks for speech before it sends a clip, but this has not been tested on real voices. Do not rely on it. Share clips only if everyone who may be heard agrees.
+
+### Set up a box from a phone
+
+`python -m backyard --station` runs the station as a household box. It asks for its settings on a page that a phone opens by scanning a card, or on the box's own screen. It then listens, and starts again after a power cut without anyone's help. [Setting up a box](docs/setup.md) describes the steps, the card and what a neighbor could do.
+
+To start it at power-on, with or without a screen, see [Start at power-on](docs/services.md). That page also says how to pause, stop and remove it.
+
+Try it on this computer with a pretend microphone, download and birds:
+
+```sh
+python3 -m tools.setup          # add --lan to use your own phone
+```
 
 ### Try it with a simulated station
 
@@ -125,7 +161,7 @@ A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up t
 
 For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. A station that listened with v0.1.1 or earlier must run `--fetch-models` again, because this version uses different model files. The earlier files in the models folder are no longer read. Keep them if you may go back to v0.1.1, which cannot listen without them. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
 
-To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
+To uninstall, [remove the services](docs/services.md#pause-stop-and-remove) if you installed them, and stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
 
 ## Development
 
@@ -142,6 +178,7 @@ npm install --no-save --package-lock=false @playwright/test@1.66.1
 npx playwright install chromium
 node tests/browser.mjs                      # the station display
 node tests/view.mjs                         # the home page and the sharing site
+node tests/setup.mjs                        # first setup, with a pretend box
 python3 -m tools.slice --check              # a simulated station, both pages and a pretend service
 node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs   # what the sharing service accepts
 ```
@@ -154,4 +191,5 @@ All of them use simulated data and stay on this computer. The [sharing service](
 - Each guide photo keeps its own attribution and license in [Credits](web/guide/Credits.txt). Guide entries link to source photographs and Cornell Lab of Ornithology species accounts.
 - Listening uses the BirdNET+ V3.0 audio model (FP32 LiteRT file, release 3.0.1, [DOI 10.5281/zenodo.24362980](https://doi.org/10.5281/zenodo.24362980)) and the [BirdNET+ Geomodel V4.0](https://github.com/birdnet-team/geomodel/releases/tag/v4.0), copyright 2026 the BirdNET team. Both are under the Apache License 2.0, each with an acceptable use policy: [audio model license](https://github.com/birdnet-team/model-converter/blob/main/MODEL_LICENSE.md) and [policy](https://github.com/birdnet-team/model-converter/blob/main/ACCEPTABLE_USE.md), and the license and policy files in the geomodel release. The files are retrieved separately and are not part of this repository.
 - Backyard Wildlife is an independent project. The BirdNET team does not endorse or maintain it. The policies ask that the models not be used for covert surveillance of people or to harm wildlife. Listen only with the consent of the people nearby.
+- Towns and US ZIP codes in `web/places.txt` come from [GeoNames](https://www.geonames.org/), shortened and rounded, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - Local weather is optional and comes from Open-Meteo, whose free service is for non-commercial use.

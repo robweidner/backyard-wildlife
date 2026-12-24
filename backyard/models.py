@@ -5,8 +5,11 @@ window is resampled here before it is scored. Model outputs are scores from 0 to
 """
 
 import csv
+import fcntl
 import hashlib
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
@@ -43,6 +46,7 @@ FILES = {
         851671,
     ),
 }
+TOTAL = sum(size for _, _, size in FILES.values())
 CAPTURE_RATE = 48000
 RATE = 32000
 SAMPLES = RATE * 3
@@ -86,6 +90,8 @@ SPLIT_FROM = {
     "Xenodacnis petersi": "Xenodacnis parina",
 }
 
+BUSY = 30  # seconds to wait for another program's download
+
 
 def verify(name, path=None):
     path = path or DATA / name
@@ -100,16 +106,53 @@ def verify(name, path=None):
     return path
 
 
-def fetch():
+@contextmanager
+def _alone(limit=None):
+    """One download at a time, also between two programs. The next one waits, at
+    most this many seconds. Then it ends with BlockingIOError."""
+    end = limit and time.monotonic() + limit
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(DATA, os.O_RDONLY)
+    try:
+        while end:
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.2)
+        else:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
+def fetch(progress=None):
+    """Download what is missing and check everything.
+
+    progress(done, checking) receives the bytes that are here so far. Someone is
+    watching then, so it does not wait long for another program.
+    """
+    with _alone(BUSY if progress else None):
+        _fetch(progress)
+
+
+def _fetch(progress):
+    for left in DATA.glob("part-*"):  # from a download that lost power
+        left.unlink()
+    done = 0
+    tell = progress or (lambda *_: None)
     for name, (base, _, size) in FILES.items():
         path = DATA / name
+        tell(done, path.exists())
         try:
             verify(name)
         except ValueError:
             # Missing or damaged. The copy in place is replaced only by a
             # download that verified.
-            with NamedTemporaryFile(dir=DATA, delete=False) as tmp:
+            with NamedTemporaryFile(dir=DATA, prefix="part-", delete=False) as tmp:
                 pending = Path(tmp.name)
                 try:
                     with urlopen(base + name, timeout=90) as response:
@@ -117,12 +160,16 @@ def fetch():
                             if tmp.tell() + len(chunk) > size:
                                 raise ValueError("Oversized model")
                             tmp.write(chunk)
+                            tell(done + tmp.tell(), False)
                     tmp.flush()
+                    tell(done + size, True)
                     verify(name, pending)
                     os.replace(pending, path)
                 finally:
                     pending.unlink(missing_ok=True)
-        print("Verified", name, flush=True)
+        done += size
+        if progress is None:
+            print("Verified", name, flush=True)
 
 
 def _filters(np):

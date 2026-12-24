@@ -291,3 +291,114 @@ dialog::backdrop {
   border-left: 0.25rem solid #f6d98a;
   background: #ffffff14;
 }
+#paused {
+  margin-bottom: 1rem;
+}
+
+/* Setup */
+select {
+  font: inherit;
+  color: inherit;
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.5rem;
+  background: #04170f;
+  border: 1px solid #ffffff66;
+  border-radius: 0.6rem;
+}
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+input[type="radio"] {
+  width: 1.4rem;
+  min-height: 1.4rem;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.6rem 0;
+}
+.stack {
+  display: grid;
+  gap: 0.6rem;
+}
+.stack:empty {
+  display: none;
+}
+.stack > button {
+  text-align: left;
+}
+.points {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding-left: 1.2rem;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 8rem;
+  align-items: end;
+  gap: 0.6rem;
+}
+details form {
+  margin-top: 1rem;
+}
+summary {
+  min-height: 3rem;
+  padding: 0.7rem 0;
+  cursor: pointer;
+}
+.steps {
+  color: #d9e4d6;
+}
+.why:empty,
+.error:empty {
+  display: none;
+}
+meter {
+  width: 100%;
+  height: 2rem;
+}
+#keys {
+  position: fixed;
+  z-index: 1;
+  inset: auto 0 0;
+  padding: 0.5rem;
+  background: #04170f;
+  border-top: 1px solid #ffffff55;
+}
+#keys > div {
+  display: flex;
+  justify-content: center;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+}
+#keys button {
+  flex: 0 1 4.5rem;
+  padding: 0;
+}
+#keys button.wide {
+  flex-basis: 10rem;
+}
+@media print {
+  body {
+    color: #000;
+    background: #fff;
+  }
+  .card > :not(.print) {
+    display: none;
+  }
+}
+#close {
+  position: fixed;
+  top: 0.75rem;
+  right: 0.75rem;
+}
+@media print {
+  #close {
+    display: none;
+  }
+}

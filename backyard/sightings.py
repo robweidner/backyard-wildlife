@@ -92,7 +92,8 @@ def wav(np, pcm):
 class Clock:
     """Whether the system reports a confirmed time. Asks at most once a minute."""
 
-    def __init__(self):
+    def __init__(self, every=60):
+        self.every = every
         self.good = False
         self.asked = None
         self.lock = threading.Lock()
@@ -100,7 +101,7 @@ class Clock:
     def __call__(self):
         with self.lock:
             now = time.monotonic()
-            if not self.good and (self.asked is None or now - self.asked >= 60):
+            if not self.good and (self.asked is None or now - self.asked >= self.every):
                 self.asked = now
                 try:
                     reply = subprocess.run(

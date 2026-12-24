@@ -1,17 +1,19 @@
+import fcntl
 import hashlib
 import io
 import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
-from backyard import audio, models, overlap
+from backyard import audio, models, overlap, setup
 
 ROOT = Path(__file__).resolve().parents[1]
 LABELS = (
@@ -205,6 +207,34 @@ class ModelTests(unittest.TestCase):
             self.assertEqual((data / "b").read_bytes(), b"second")
         self.assertEqual(sorted(os.listdir(data)), ["a", "b"])
         self.assertEqual(data.stat().st_mode & 0o777, 0o700)
+
+    def test_a_download_does_not_wait_long_for_another_program(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            other = os.open(data, os.O_RDONLY)
+            self.addCleanup(os.close, other)
+            fcntl.flock(other, fcntl.LOCK_EX)
+            box = SimpleNamespace(size=1, space=lambda: True, fetch=models.fetch)
+            with (
+                patch.object(models, "DATA", data),
+                patch.object(models, "BUSY", 0.3),
+                patch.object(models, "_fetch") as work,
+            ):
+                download = setup.Download(box)
+                download.start()
+                end = time.monotonic() + 5
+                while download.state()["state"] == "working":
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.01)
+                self.assertEqual(download.state()["problem"], "busy")
+                work.assert_not_called()
+                fcntl.flock(other, fcntl.LOCK_UN)
+                download.start()
+                while download.state()["state"] == "working":
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.01)
+                self.assertEqual(download.state()["state"], "ready")
+                work.assert_called_once()
 
     def test_resampling_keeps_pitch_level_and_timing(self):
         t = np.arange(audio.SIDE) / audio.RATE

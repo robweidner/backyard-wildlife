@@ -100,7 +100,7 @@ One clip is the exact three-second window that matched, resampled to 32,000 Hz.
 - The home door must not depend on `Sec-Fetch-Site`. Browsers leave it out on plain HTTP addresses.
 - The home door sends no cross-origin headers. All page files come from the station.
 
-**What plain HTTP means.** Home traffic is not encrypted beyond the Wi-Fi's own protection. Someone already on the network who can intercept traffic could read the feed, or copy a pass until it is removed. That is why a pass alone can only view, and why every change also needs the card code.
+**What plain HTTP means.** Home traffic is not encrypted beyond the Wi-Fi's own protection. Someone already on the network who can intercept traffic could read the feed, or copy a pass until it is removed. That is why a pass alone can only view and pause listening, and why every other change also needs the card code. Someone who copied a pass could keep pausing the station until that device is removed. They could never start its microphone.
 
 ### Card code
 
@@ -122,6 +122,8 @@ Test values:
 | Argument | `Kitchen tablet` |
 | Proof | `f248a70f55610fd64e1726dd08bffba23fb149815f65b5140428abea9fc157d2` |
 
+**A new card.** `new-card` and `erase` replace the code without sending it. Both sides work out the next one: `HMAC-SHA256(key = old code, message = "yc-card-1", newline, the nonce of that request)`. The first 80 bits, five at a time from the top, are the 16 characters. For the card code and nonce above, the next code is `GJPJXNHRTASZE08Q`. Someone who knows the old code and recorded the request can work it out too, so a code that a stranger on the same Wi-Fi may know is not safe to replace this way, and `erase` does not help either. A fresh code must be made at the station itself.
+
 Browsers do not offer their built-in crypto functions on plain HTTP pages, so the page needs its own SHA-256 and HMAC, tested against published values.
 
 ### Pairing
@@ -137,6 +139,8 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 2. The new device sends it to `POST /v1/pair`, by scanning a QR code or typing it, and receives a viewer pass.
 
 **A pass** is 32 random bytes in a cookie named `yc_pass` with `HttpOnly`, `SameSite=Strict`, `Path=/` and a 90-day life. The station stores only its SHA-256 hash. It renews the 90 days when the pass is used. Passes survive a restart.
+
+**The station's own screen** pairs with the card code. It opens the home door's loopback address with `#screen-` and the code, which the station gives it in a private file. It is paired only while [setup](#first-setup) lasts.
 
 **Limits.**
 
@@ -158,8 +162,13 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `GET /v1/feed` | Any pass | The feed |
 | `GET /v1/clips/{id}` | Any pass, and home clips on | One clip |
 | `DELETE /v1/pass` | Any pass | Forgets this device |
+| `GET /v1/listening` | Any pass | `{"v":1,"listening":false,"paused_by":"Kitchen tablet","unsaved":false}` |
+| `POST /v1/pause` | Any pass, and no body | Pauses listening |
 | `GET /v1/settings` | Owner pass | Current choices, paired devices and sharing state |
 | `POST /v1/owner` | Proof, and an owner pass except for `pair-owner` | Result of the action |
+
+| `GET /v1/setup` | Owner pass, during first setup | Which step comes next, and the answers so far |
+| `GET /v1/places?q=…` | Owner pass, during first setup | Up to 8 towns from the station's own list |
 
 <!-- example: pair -->
 ```json
@@ -189,6 +198,22 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `share-confirm` | The `station_id` | Accepts the account that linked the station |
 | `share-clips` | The version of the consent text shown, or `off` | Lets the station upload clips |
 | `share-erase` | empty | Stops sharing and asks the cloud to delete everything |
+| `new-card` | empty | Replaces the card code. Paired devices stay. |
+| `home-viewing` | `on` or `off` | Opens the home door to the network, or keeps it on the station itself |
+| `listening` | `on` or `off` | Resumes or pauses listening. Only this action resumes it. |
+| `setup-again` | empty | Goes back to first setup with the answers kept. Listening stops until it is finished. |
+| `erase` | empty | Deletes the birds, the settings and every pass, and replaces the card code. Refused with `not_allowed` while sharing is on or the station still holds a key, because it could not ask the cloud for a deletion afterwards. |
+| `setup-…` | See [first setup](#first-setup) | One answer. Refused with `not_allowed` when setup is over. |
+
+`home-viewing`, `listening`, `setup-again`, `erase` and the two requests about listening work only on a station that runs as a service. Others answer `not_allowed`. Its settings then also have `box`: `listening`, `paused_by`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
+
+- `paused_by` is the label of the device that paused listening, or `null`. The first pause keeps its label. Every paired device can read it.
+- `claimed` is true once another device answered for the station's `.local` name with an address that the station never had, over IPv4 or IPv6. It ends one hour after the last such answer. The page must warn the owner.
+- `unsaved` is true while listening is paused or home viewing is off, but the station could not save that yet. The station must stop first and save second, and must keep trying. A slow save must not delay the stop. The reply to `listening` and `home-viewing` is then `{"v":1,"unsaved":true}` instead of 204.
+- `POST /v1/pause` is the only change that needs no proof, because it can only turn the microphone off. Owners and viewers may use it, also during first setup. It answers like `listening`, and the rules for `Host` and `Origin` hold. A pause has no end of its own. Pausing a paused station changes nothing, so a second pause can neither shorten nor replace the first.
+- The cloud has no request that pauses or resumes a station, and a station must not take one from a cloud reply.
+- `erase` first saves the wish together with the new card code. After a 503 or no reply to `erase` or `new-card`, the page must show the new code and say that either code may be the valid one.
+- `home-viewing` is refused with `not_allowed` during first setup.
 
 <!-- example: settings -->
 ```json
@@ -219,11 +244,35 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 - `user_code`, `verify_url` and `expires_s` appear only while the state is `linking`, so that a reloaded page can still show the link code. `expires_s` is the time left.
 - `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
-- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off. The station must not write over settings it cannot read. It keeps trying to read them, and refuses to turn sharing on until it can. Then sharing is still off, and the station keeps only its key and a wanted erase.
+- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off, and `asked_again` when setup asked for the household's consent again and so turned them off. The station must not write over settings it cannot read. It keeps trying to read them, and refuses to turn sharing on until it can. Then sharing is still off, and the station keeps only its key and a wanted erase.
 - `erasing` is true from `share-erase` until the cloud confirms it, also while the station cannot read its settings and so cannot ask yet. Sharing cannot be turned on in that time.
 - `unsaved` is true while something that was turned off is off, but the station could not save that yet. The station must stop first and save second, and must keep trying to save.
 - `notice` is the cloud's closing notice, up to 500 characters of plain text.
 - While the state is `off` or `ended`, `account_hint` is present only if the station still holds a key for a later erase.
+
+### First setup
+
+Until setup is finished, a station that runs as a service answers the feed with `setting_up`, and its microphone is off.
+
+- Setup uses the same pairing, passes and proofs as everything else. There is no second way in, no default password and no open network.
+- `GET /v1/setup` is the only reply that contains the place, rounded to 0.1 degrees. It ends with setup. The feed and the settings never contain it.
+- Its reply also has `claimed`, as above, and `agreed`, which is true if the household agreed before, to this text or an earlier one.
+- An agreement counts only for the exact version it was given for. A station with a new text does not listen until the household was asked again. Setup then opens to the network as at first. Other answers are kept, but the microphone is tested and chosen again, and only `setup-finish` starts listening, also after a restart.
+- Each answer is saved at once. Setup goes on at the same step after a closed page or a power cut.
+
+| Action | Argument | Effect |
+| --- | --- | --- |
+| `setup-consent` | The version of the text shown | Turns off sharing, clips, sound on phones, weather and bats, then records that the household agrees, to which version, and when. An earlier agreement is removed first. If something cannot be turned off, nothing is recorded, the earlier agreement stays removed and the reply is 503. Must come first. Refused with `clock` while the station does not know the time. |
+| `setup-place` | Latitude, comma, longitude | Saves both, rounded to 0.1 degrees, and asks for the time zone again |
+| `setup-zone` | A time zone name | Confirms the time zone |
+| `setup-model` | The version of the terms shown | Records agreement and downloads the bird model |
+| `setup-test` | A listed microphone | Opens it for 12 seconds and reports only how loud it is |
+| `setup-microphone` | A microphone that was tested | Chooses it |
+| `setup-name` | 1 to 50 characters | The name on screens |
+| `setup-finish` | `home` or `no-home` | Ends setup and starts listening. `home` lets paired devices watch. With `no-home` every pass ends, before the answer is saved. |
+| `setup-phone` | empty | Only from the station's own screen: returns a code that one phone can use to go on with setup |
+
+**The code from `setup-phone`** is made like a card code and is proved in the same way. It pairs one device, within 10 minutes. That device can then prove only `setup-…` actions with it. It ends when setup ends, when the screen asks for another, or when the station restarts. The reply that carries it goes only to a loopback address. The card code still works for everything.
 
 ## Cloud
 
@@ -457,6 +506,8 @@ Then it sends `PUT /v1/box/clips/{id}` with the clip as the body and its SHA-256
 | 426 | `update_needed` | Stop sending and tell the owner an update is needed. |
 | 429 | `slow_down`, `daily_limit` | Wait `retry_after_s`, between 1 second and 1 day. |
 | 503 | `unavailable`, `clips_paused` | Wait, then try again. |
+
+The home door also answers 409 `setting_up` for the feed during first setup, and 503 `clock` when an answer needs the right time. The cloud never sends these.
 
 - For a network failure or 5xx, wait 1 minute, then double up to 30 minutes, with some randomness.
 - **Sharing problems must never stop listening or home viewing.** They run apart from the listener.

@@ -59,9 +59,17 @@
         <button id="replay" hidden>Replay</button>
         <button id="showPatio" aria-keyshortcuts="P">Show yard</button>
         <button id="full" hidden>Full screen</button>
+        <button id="settings" hidden>Settings</button>
       </nav>
       <span id="footer"></span>
     </footer>
+    <dialog id="noSettings" aria-labelledby="noSettingsTitle">
+      <div class="line">
+        <h2 id="noSettingsTitle">Settings cannot be opened</h2>
+        <button id="closeNoSettings">Close</button>
+      </div>
+      <p id="noSettingsWhy"></p>
+    </dialog>
     <dialog id="updateInfo" aria-labelledby="updateTitle">
       <div class="line">
         <h2 id="updateTitle"></h2>

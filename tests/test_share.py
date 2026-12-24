@@ -478,6 +478,7 @@ class ShareTests(unittest.TestCase):
             with self.subTest(error):
                 self.on(clips=True)
                 self.share.close()
+                time.sleep(0.1)  # a message already on its way may still arrive
                 good = path.read_bytes()
                 with self.unreadable(error=error):
                     self.share = self.make()
@@ -499,6 +500,8 @@ class ShareTests(unittest.TestCase):
                 self.quiet_for(0.2)
                 self.share.turn_off(erase=True)
                 self.until(lambda: self.id not in self.cloud.stations)
+                # The service forgets it a moment before the station reads that.
+                self.until(lambda: not self.share.status()["erasing"])
 
     def test_a_read_error_does_not_forget_a_wanted_erase(self):
         def before():

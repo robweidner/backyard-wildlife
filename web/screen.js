@@ -498,6 +498,20 @@ async function poll() {
       config = settings;
       if (!config.demo && config.clips === true) sound.setupMemory();
       $("sound").disabled = false;
+      // A box that runs by itself has its settings on its home page, in a window
+      // that closes again and learns nothing about this one.
+      if (/^http:\/\/127\.0\.0\.1:\d+\/$/.test(config.settings)) {
+        $("settings").hidden = false;
+        $("settings").onclick = () =>
+          window.open(config.settings + "#window", "_blank", "noopener");
+      }
+      if (typeof config.trouble === "string") {
+        $("settings").hidden = false;
+        $("settings").textContent = "No settings: why?";
+        $("noSettingsWhy").textContent = config.trouble;
+        $("settings").onclick = () => $("noSettings").showModal();
+        $("closeNoSettings").onclick = () => $("noSettings").close();
+      }
       $("place").textContent = config.name;
       startYard(config);
       if (config.weather || config.demo)

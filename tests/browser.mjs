@@ -45,7 +45,7 @@ try {
   const saves = [];
   let offline = false,
     failSave = false;
-  let update, possible;
+  let update, possible, trouble;
   let tests = 0;
   await page.route("**/*", async (route) => {
     const request = route.request();
@@ -77,6 +77,7 @@ try {
             latitude: 0,
             longitude: 0,
             photos: [],
+            trouble,
           },
         });
       case "/weather":
@@ -337,6 +338,17 @@ try {
     await page.evaluate(() => document.documentElement.scrollWidth),
     390,
   );
+  // A box whose Settings cannot be opened says so on its own screen.
+  await expect(find("#settings")).toBeHidden();
+  demo = false;
+  trouble = "The card code is damaged <b>here</b>.";
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openStation();
+  await expect(find("#settings")).toHaveText("No settings: why?");
+  await find("#settings").click();
+  await expect(find("#noSettingsWhy")).toHaveText(trouble);
+  await find("#closeNoSettings").click();
+  await expect(find("#noSettings")).toBeHidden();
   assert.deepEqual(errors, []);
   console.log(
     "Browser checks passed for backgrounds, rotation, overlapping calls, saved sound, playback permissions and demo mode.",

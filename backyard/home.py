@@ -2,7 +2,8 @@
 
 It is separate from the station's own loopback display. It answers only what
 docs/protocol.md lists, and it has its own limits so a stuck phone cannot hold up
-the listener. Home traffic is plain HTTP, so a pass alone can never change anything.
+the listener. Home traffic is plain HTTP, so a pass alone can only do one thing to the
+station: pause its listening. Starting it again needs the card, like every change.
 """
 
 import http.client
@@ -14,8 +15,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
-from .passes import LIFE, Passes, Refusal
+from .passes import LIFE, Passes, Refusal, label
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 PORT = 8780
@@ -38,7 +40,7 @@ NETWORKS = [
         "127.0.0.0/8",  # a browser on the station itself
     )
 ]
-PAGE = ("home.js", "view.js", "view.css", "sha256.js")
+PAGE = ("home.js", "setup.js", "keys.js", "view.js", "view.css", "sha256.js")
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -98,22 +100,45 @@ def _unique(pairs):
     return values
 
 
+CONTROLS = ("home-viewing", "listening", "setup-again", "erase")
+
+
 class Door(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 32
 
     def __init__(self, sightings, folder, share, address):
-        self.sightings, self.share = sightings, share
+        self.share = share
         self.passes = Passes(folder)
+        self.setup = None  # present only while setup lasts
+        self.control = None  # the station itself, if it runs as a service
         self.files = page_files()
         self.name = f"yardchorus-{self.passes.name}.local"
         self.names = {self.name, socket.gethostname().lower() + ".local"}
         self.busy = {}  # socket: [opened, still waiting for the request, sender]
         self.pauses = []  # when matching was paused, as (start, end, device)
         self.gate = threading.Lock()
-        sightings.keep_clips("home", self.passes.choice("home_clips"))
+        self.attach(sightings)
         super().__init__(address, Handler)
+
+    def attach(self, sightings):
+        """Take the birds to show. There are none until setup is finished."""
+        if sightings is not None:
+            sightings.keep_clips("home", self.passes.choice("home_clips"))
+        self.sightings = sightings
+
+    @property
+    def card_address(self):
+        """The address on the card. A pass given to one name fits no other."""
+        return f"http://{self.name}:{self.server_port}/"
+
+    @property
+    def address(self):
+        """Where phones can open this page, by number, or None."""
+        if self.server_address[0] != "0.0.0.0":
+            return None
+        return f"http://{address()}:{self.server_port}/"
 
     def verify_request(self, request, client_address):
         sender = ipaddress.ip_address(client_address[0])
@@ -318,6 +343,23 @@ class Handler(BaseHTTPRequestHandler):
             self.renewed = (token, LIFE)
         return device
 
+    def holder(self):
+        if device := self.server.passes.holder(self.token()):
+            return device
+        raise Refusal(401, "not_paired")
+
+    def control(self):
+        if self.server.control is None:
+            raise Refusal(403, "not_allowed")
+        return self.server.control
+
+    def no_body(self):
+        if (
+            self.headers.get_all("Content-Length", ["0"]) != ["0"]
+            or "Transfer-Encoding" in self.headers
+        ):
+            raise Refusal(400, "bad_request")
+
     def body(self, fields):
         sizes = self.headers.get_all("Content-Length", [])
         if (
@@ -375,8 +417,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(
                 {"pairing": "paired" if server.passes.paired() else "setup"}
             )
+        if self.path == "/v1/setup" or self.path.startswith("/v1/places?"):
+            return self.get_setup(self.device("owner"))
         if self.path == "/v1/feed":
             self.device()
+            self.birds()
             feed = server.sightings.feed(int(time.time()))
             feed["clips_enabled"] = server.passes.choice("home_clips")
             if not feed["clips_enabled"]:
@@ -385,6 +430,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(feed)
         if match := re.fullmatch(r"/v1/clips/([0-9a-f]{32})", self.path):
             device = self.device()
+            self.birds()
             if not server.passes.choice("home_clips"):
                 raise Refusal(403, "not_allowed")
             clip = server.sightings.clip(match[1])
@@ -393,10 +439,43 @@ class Handler(BaseHTTPRequestHandler):
             if server.passes.choice("near_screen"):
                 server.pause(device["device"])
             return self.respond(200, clip, "audio/wav")
+        if self.path == "/v1/listening":
+            self.holder()
+            return self.reply(self.control().hearing())
         if self.path == "/v1/settings":
             self.device("owner")
             return self.settings()
         raise Refusal(404, "not_found")
+
+    def birds(self):
+        if self.server.setup:
+            raise Refusal(409, "setting_up")
+        if self.server.sightings is None:
+            raise Refusal(503, "unavailable")
+
+    def get_setup(self, device):
+        setup = self.server.setup
+        if setup is None:
+            raise Refusal(404, "not_found")
+        if self.path == "/v1/setup":
+            lent = self.server.passes.borrower()
+            return self.reply(
+                setup.state()
+                | {
+                    "address": self.server.card_address,
+                    "claimed": bool(
+                        self.server.control and self.server.control.claimed
+                    ),
+                    "phone": lent is not None,
+                    "borrowed": lent == device["device"],
+                }
+            )
+        asked = re.fullmatch(
+            r"/v1/places\?q=([\w.~%!'()*-]{1,300})", self.path, re.ASCII
+        )
+        if not asked:
+            raise Refusal(400, "bad_request")
+        return self.reply({"places": setup.places.search(unquote(asked[1]))})
 
     def settings(self):
         server = self.server
@@ -411,6 +490,7 @@ class Handler(BaseHTTPRequestHandler):
                 "devices": server.passes.devices(),
                 "sharing": sharing,
             }
+            | ({"box": server.control.status()} if server.control else {})
         )
 
     def replaces(self):
@@ -420,11 +500,7 @@ class Handler(BaseHTTPRequestHandler):
     def post(self):
         passes = self.server.passes
         if self.path == "/v1/challenge":
-            if (
-                self.headers.get_all("Content-Length", ["0"]) != ["0"]
-                or "Transfer-Encoding" in self.headers
-            ):
-                raise Refusal(400, "bad_request")
+            self.no_body()
             device, _ = passes.check(self.token())
             owner = device and device["role"] == "owner"
             nonce = passes.challenge(
@@ -435,6 +511,12 @@ class Handler(BaseHTTPRequestHandler):
             ask = self.body({"code": r"[0-9]{8}", "label": r"[^\0]{1,40}"})
             token = passes.pair_viewer(ask["code"], ask["label"], self.replaces())
             return self.respond(204, cookie=(token, LIFE))
+        if self.path == "/v1/pause":
+            # The one change without a proof. It can only turn the microphone off.
+            self.no_body()
+            by = self.holder()["label"]
+            result = self.control().listen(False, by)
+            return self.reply(result) if result else self.respond(204)
         if self.path == "/v1/owner":
             return self.owner()
         raise Refusal(404, "not_found")
@@ -450,22 +532,66 @@ class Handler(BaseHTTPRequestHandler):
             }
         )
         action, arg = ask["action"], ask["arg"]
-        device = None if action == "pair-owner" else self.device("owner")
-        passes.prove(
+        if action == "pair-owner":
+            device = None
+            label(arg)  # first, so a bad name does not use up a code
+        else:
+            device = self.device("owner")
+        lent = passes.prove(
             action,
             arg,
             ask["nonce"],
             ask["proof"],
             sender=self.client_address[0],
             owner=device is not None,
+            device=device and device["device"],
         )
         if action == "pair-owner":
-            token = passes.pair_owner(arg, self.replaces())
+            token = passes.pair_owner(arg, self.replaces(), lent)
             return self.respond(204, cookie=(token, LIFE))
-        result = self.change(action, arg, device)
+        if action.startswith("setup-") and action != "setup-again":
+            result = self.set_up(action, arg)
+        elif action in ("new-card", *CONTROLS):
+            result = self.steer(action, arg, ask["nonce"], device["label"])
+        else:
+            result = self.change(action, arg, device)
         if result is None:
             return self.respond(204)
         return self.reply(result)
+
+    def set_up(self, action, arg):
+        if self.server.setup is None:
+            raise Refusal(403, "not_allowed")
+        if action != "setup-phone":
+            return self.server.setup.act(action, arg)
+        # The reply holds a code, so it may only go to the station's own screen.
+        if arg or not ipaddress.ip_address(self.client_address[0]).is_loopback:
+            raise Refusal(403, "not_allowed")
+        return {"code": self.server.passes.lend(), "address": self.server.address}
+
+    def steer(self, action, arg, nonce, by):
+        """Changes to the station itself and to its card."""
+        control, passes = self.server.control, self.server.passes
+        fits = ("on", "off") if action in ("home-viewing", "listening") else ("",)
+        if arg not in fits:
+            raise Refusal(400, "bad_request")
+        if action == "new-card":
+            return passes.renew_card(nonce)
+        if control is None:
+            raise Refusal(403, "not_allowed")
+        if action == "erase":
+            control.may_erase()
+            try:
+                passes.renew_card(nonce, control.note_erase)
+                self.renewed = ("", 0)
+            finally:
+                control.erase()  # goes on if the note was saved, whatever failed
+            return None
+        if action == "setup-again":
+            return control.again()
+        if action == "listening":
+            return control.listen(arg == "on", by)
+        return control.viewing(arg == "on")
 
     def change(self, action, arg, device):
         passes, share = self.server.passes, self.server.share
@@ -488,6 +614,7 @@ class Handler(BaseHTTPRequestHandler):
             passes.remove()
             self.renewed = ("", 0)
         elif action == "home-clips":
+            self.birds()
             if arg == "off":  # stop first, even if the choice cannot be saved
                 self.server.sightings.keep_clips("home", False)
             passes.choose("home_clips", arg == "on")
@@ -548,6 +675,15 @@ class Home:
         self._thread.start()
 
     @property
+    def door(self):
+        return self._door
+
+    @property
+    def open(self):
+        """Whether other devices can reach it."""
+        return self._host == "0.0.0.0"
+
+    @property
     def url(self):
         host = address() if self._host == "0.0.0.0" else self._host
         return f"http://{host}:{self.port}/"
@@ -561,11 +697,11 @@ class Home:
         self._thread.join(5)
 
 
-def address():
+def address(toward="192.0.2.1"):  # reserved for documentation
     """This computer's own address on its network. Sends nothing."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
-            probe.connect(("192.0.2.1", 9))  # reserved for documentation
+            probe.connect((toward, 9))
             return probe.getsockname()[0]
         except OSError:
             return "127.0.0.1"

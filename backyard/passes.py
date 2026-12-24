@@ -1,7 +1,8 @@
 """Paired devices, the card code and one-use proofs for the home door.
 
-A pass alone can only look and listen. Every change also needs a proof made with
-the code on the station's card. Only hashes of passes are saved.
+A pass alone can only look, play clips and pause the station's listening. Every
+other change also needs a proof made with the code on the station's card. Only
+hashes of passes are saved.
 """
 
 import hashlib
@@ -9,6 +10,7 @@ import hmac
 import json
 import re
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -16,6 +18,7 @@ from collections import OrderedDict
 from .sightings import read_private, write_private
 
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+NAME = f"[{LETTERS.lower()}]{{4}}"  # the last part of the .local name
 LIFE = 90 * 86400
 RENEW = 3600  # save "last seen" at most this often, to spare the memory card
 NONCE = 60
@@ -26,6 +29,7 @@ CLOSED = 600
 DEVICES = 20
 NONCES = 8  # unused proofs one sender may hold
 SENDERS = 256  # remembered for failed owner pairing
+SCREEN = "The box's own screen"  # its label, only while setup lasts
 
 
 class Refusal(Exception):
@@ -54,6 +58,13 @@ def proof(code, action, nonce, arg):
     return hmac.new(code.encode(), message, hashlib.sha256).hexdigest()
 
 
+def next_card(code, nonce):
+    """The code that follows this one. Both sides work it out, so nobody sends it."""
+    digest = hmac.new(code.encode(), f"yc-card-1\n{nonce}".encode(), hashlib.sha256)
+    bits = int.from_bytes(digest.digest()[:10], "big")
+    return "".join(LETTERS[bits >> shift & 31] for shift in range(75, -1, -5))
+
+
 def label(text):
     if (
         not isinstance(text, str)
@@ -63,6 +74,10 @@ def label(text):
     ):
         raise Refusal(400, "bad_request")
     return text
+
+
+class Damaged(ValueError):
+    """The card code cannot be read, and only a new card can replace it."""
 
 
 class Passes:
@@ -75,30 +90,85 @@ class Passes:
         # Failed eight-digit codes, from anywhere, and failed owner pairing.
         self._codes = [[], 0]  # times, closed until
         self._senders = OrderedDict()  # sender: the same
+        self._lent = None  # [code, deadline, device], only while setup lasts
         self.new_card = None
-        card = read_private(folder / "card.code", 64)
-        if card is None:
-            self.new_card = grouped(card_code())
-            card = self.new_card.encode()
-            write_private(folder / "card.code", card)
-        self._card = tidy(card.decode("ascii"))
-        if not re.fullmatch(f"[{LETTERS}]{{16}}", self._card):
-            raise ValueError("Invalid card code")
-        saved = read_private(self._path)
-        if saved is None:
-            self._saved = {
-                "v": 1,
-                "name": card_code()[:4].lower(),
-                "next": 1,
-                "home_clips": False,
-                "near_screen": False,
-                "devices": [],
-            }
-            self._save(self._saved)
-        else:
-            self._saved = json.loads(saved)
-            if self._saved["v"] != 1:
+        try:
+            card = read_private(folder / "card.code", 64)
+            if card is None:
+                self.new_card = grouped(card_code())
+                card = self.new_card.encode()
+                write_private(folder / "card.code", card)
+            self._card = tidy(card.decode("ascii"))
+            if not re.fullmatch(f"[{LETTERS}]{{16}}", self._card):
+                raise ValueError
+        except ValueError:
+            raise Damaged("The file card.code cannot be used") from None
+        name = None
+        try:
+            self._saved = self._read()
+        except (ValueError, KeyError, TypeError, RecursionError):
+            # Nobody stays connected, but the name on the printed card still works.
+            print("The connected devices could not be read", file=sys.stderr)
+            name = self._old_name()
+            self._path.replace(self._path.with_suffix(".damaged"))
+            self._saved = None
+        if self._saved is None:
+            self._save(
+                {
+                    "v": 1,
+                    "name": name or self._first_name(folder),
+                    "next": 1,
+                    "home_clips": False,
+                    "near_screen": False,
+                    "devices": [],
+                }
+            )
+
+    def _read(self):
+        """The saved file, or None. Anything it cannot use is a ValueError or so."""
+        data = read_private(self._path)
+        if data is None:
+            return None
+        saved = json.loads(data)
+        if (
+            saved["v"] != 1
+            or not re.fullmatch(NAME, saved["name"])
+            or type(saved["next"]) is not int
+            or type(saved["home_clips"]) is not bool
+            or type(saved["near_screen"]) is not bool
+        ):
+            raise ValueError("Unknown pairing file")
+        for one in saved["devices"]:
+            if (
+                not {"device", "label", "role", "hash", "seen", "expires"} <= {*one}
+                or type(one["device"]) is not int
+                or type(one["expires"]) is not int
+                or type(one["seen"]) is not int
+                or one["role"] not in ("owner", "viewer")
+                or not re.fullmatch(r"[0-9a-f]{64}", one["hash"])
+                or not isinstance(one["label"], str)
+            ):
                 raise ValueError("Unknown pairing file")
+        return saved
+
+    def _old_name(self):
+        try:
+            text = self._path.read_bytes()[:65536].decode("ascii", "replace")
+        except OSError:
+            return None
+        found = re.search(rf'"name": "({NAME})"', text)
+        return found and found[1]
+
+    @staticmethod
+    def _first_name(folder):
+        """The name printed on a card that was made before the first start."""
+        name = read_private(folder / "card.name", 16)
+        if name is None:
+            return card_code()[:4].lower()
+        name = name.decode("ascii").strip()
+        if not re.fullmatch(NAME, name):
+            raise ValueError("Invalid station name")
+        return name
 
     def _save(self, changed):
         """Change memory only after the card has the same thing."""
@@ -111,6 +181,11 @@ class Passes:
     @property
     def name(self):
         return self._saved["name"]
+
+    @property
+    def card(self):
+        """For the station's own screen and its printed card. Never for a reply."""
+        return self._card
 
     def choice(self, name):
         return self._saved[name]
@@ -165,6 +240,14 @@ class Passes:
                             renew = False  # a full card must not stop viewing
                     return device, renew
         return None, False
+
+    def holder(self, token):
+        """Like check, but it never waits for the memory card. For a pause."""
+        digest, now = self._hash(token), self._now()
+        for device in self._saved["devices"] if digest else ():
+            if hmac.compare_digest(device["hash"], digest) and device["expires"] > now:
+                return device
+        return None
 
     def _add(self, name, role, replaces):
         kept = [d for d in self._live() if d["device"] != replaces]
@@ -231,17 +314,41 @@ class Passes:
             self._nonces[nonce] = (sender, now + NONCE)
             return nonce
 
-    def prove(self, action, arg, nonce, given, sender, owner):
+    def lend(self):
+        """A code that lets one phone take over setup. It ends with setup."""
+        with self._lock:
+            self._lent = [card_code(), self._clock() + CODE, None]
+            return self._lent[0]
+
+    def borrower(self):
+        """The device that took over setup, if one did."""
+        with self._lock:
+            return self._lent and self._lent[2] or None
+
+    def _fits_lent(self, action, device):
+        """One device pairs with the lent code, and then it can only set up."""
+        if not self._lent:
+            return False
+        if action == "pair-owner":
+            return self._lent[2] is None and self._lent[1] > self._clock()
+        return self._lent[2] == device and action.startswith("setup-")
+
+    def prove(self, action, arg, nonce, given, sender, owner, device=None):
         """Accept a proof once, for exactly this action and value.
 
         With an owner's pass a right proof is accepted whatever others did.
+        Returns whether it was made with a lent code instead of the card.
         """
         with self._lock:
+            lent = False
             limit = [[], 0] if owner else self._senders.get(sender, [[], 0])
             self._open(limit)
             _, deadline = self._nonces.pop(nonce, (None, 0))
             expected = proof(self._card, action, nonce, arg)
             good = hmac.compare_digest(expected, given)
+            if not good and self._fits_lent(action, device):
+                expected = proof(self._lent[0], action, nonce, arg)
+                good = lent = hmac.compare_digest(expected, given)
             if not good or deadline <= self._clock():
                 if not owner:
                     self._senders[sender] = limit
@@ -249,10 +356,53 @@ class Passes:
                     while len(self._senders) > SENDERS:
                         self._senders.popitem(last=False)
                 self._fail(limit)
+            if lent and action == "pair-owner":
+                self._lent[2] = 0  # used, by nobody yet
+            return lent
 
-    def pair_owner(self, name, replaces=None):
+    def pair_owner(self, name, replaces=None, lent=False):
         with self._lock:
-            return self._add(label(name), "owner", replaces)
+            if label(name) == SCREEN:  # a restarted browser takes its own place
+                kept = [d for d in self._live() if d["label"] != SCREEN]
+                self._update(devices=kept)
+            token = self._add(name, "owner", replaces)
+            if lent and self._lent:
+                self._lent[2] = self._saved["next"] - 1
+            return token
+
+    def end_setup(self, viewing):
+        """Setup access ends here. Without home viewing nobody stays paired."""
+        with self._lock:
+            self._lent = None
+            kept = [d for d in self._live() if viewing and d["label"] != SCREEN]
+            if kept != self._saved["devices"]:
+                self._update(devices=kept)
+
+    def renew_card(self, nonce, note=None):
+        """Replace the card code. The page that asked works out the same one.
+
+        For an erase, `note` first saves the new code with the wish. After that the
+        erase can always be finished, whatever fails here.
+        """
+        with self._lock:
+            code = next_card(self._card, nonce)
+            if note:
+                note(grouped(code))
+                return self.empty(code)
+            self._replace(code)
+
+    def _replace(self, code):
+        write_private(self._path.with_name("card.code"), grouped(code).encode())
+        self._card = code
+
+    def empty(self, code):
+        """Forget every device and choice, and take the new card code."""
+        with self._lock:
+            self._join = self._lent = None
+            self._update(devices=[], home_clips=False, near_screen=False)
+            code = tidy(code)
+            if code != self._card and re.fullmatch(f"[{LETTERS}]{{16}}", code):
+                self._replace(code)
 
     def add_viewer(self):
         with self._lock:

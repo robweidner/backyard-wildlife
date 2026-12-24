@@ -163,7 +163,7 @@ try {
   await tablet.button("Connect").click();
   await expect(tablet.page.locator(".name").first()).toBeVisible(WAIT);
   await tablet.button("Settings").click();
-  await expect(tablet.page.getByText("can only watch and listen")).toBeVisible();
+  await expect(tablet.page.getByText("This device can watch and play sounds")).toBeVisible();
   await tablet.button("Back to the birds").click();
   step("An owner page pairs with the card code, then a tablet page with an eight-digit code");
 

@@ -42,7 +42,7 @@ def near(host):
         return False
 
 
-def guard(report, programs=True):
+def guard(report, programs=True, near=near):
     """Block this process from other computers, and note every attempt."""
 
     def look(event, args):
