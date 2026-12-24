@@ -2,7 +2,7 @@
 
 Turn a Raspberry Pi and a USB microphone into a local field guide. Watch recent species rotate across the screen, tap a bird for a listening tip, or play **Name that bird** with clips from your own yard.
 
-**[v0.1.1 source preview](https://github.com/robweidner/backyard-wildlife/releases/tag/v0.1.1)** The display and listener run on the same computer. This edition has no cloud account, household-specific artwork, remote TV pairing or phone access. A self-contained demo runs without a microphone, model downloads or third-party Python packages.
+**[v0.1.1 source preview](https://github.com/robweidner/backyard-wildlife/releases/tag/v0.1.1)** The display and listener run on the same computer. That release has no cloud account, household-specific artwork, remote TV pairing or phone access. The code on `main` also contains [unreleased phone and tablet viewing](#watch-on-a-phone-or-tablet-unreleased), which is off by default. A self-contained demo runs without a microphone, model downloads or third-party Python packages.
 
 ## Try the demo
 
@@ -84,6 +84,29 @@ With weather on, the station sends coordinates rounded to one decimal place. The
 
 The station checks for new conditions about every 15 minutes. It shows the reading time after 30 minutes and hides readings after two hours. Listening works without a weather connection.
 
+## Watch on a phone or tablet (unreleased)
+
+**This part is not in any release. It is off by default and has not been tested on a Raspberry Pi, a phone or a tablet.** So far it has only run with a simulated station and desktop Chromium. There is no sharing service to connect to yet.
+
+It has two separate parts:
+
+- **Home viewing.** `--home` serves a second page on port 8780 for devices on your own network. The first device pairs with a card code that the station creates. Others join with an eight-digit code. Bird sounds on these screens are a separate choice, off at first. Home traffic is plain HTTP. Someone already on your Wi-Fi who can intercept it could read the page or copy a device's access. Changes also need the card code.
+- **Sharing.** `--home --share-url ADDRESS` lets the owner link the station to a sharing service from the settings page. Nothing is sent until the owner turns sharing on and confirms the account. It then sends bird names, the times they were heard, and the station's name, state, last reading and software versions. Sound clips are a second choice, also off. The [station protocol](docs/protocol.md) lists everything that is sent.
+
+**Shared clips can contain voices.** The station looks for speech before it sends a clip, but this has not been tested on real voices. Do not rely on it. Share clips only if everyone who may be heard agrees.
+
+### Try it with a simulated station
+
+This needs Python 3.11 or newer and nothing else. It opens no microphone, uses made-up birds and a pretend sharing service, and stays on this computer.
+
+```sh
+python3 -m tools.slice
+```
+
+It prints the address of the home page with a card code, the address of the sharing site, and the pretend email codes. Type `stop` or `start` to switch the pretend service off or on, and `end` to finish.
+
+To try only the home page from other devices on your network, run `python3 -m backyard --simulate --home`. It shows made-up birds and prints where to find the card code.
+
 ### What counts
 
 The station captures 48 kHz audio and converts each three-second window to the 32 kHz the model expects. A bird counts only if the geo model gives it a seasonal score of at least 0.1 at your coordinates. A single audio score of at least 90% can appear on the display. Otherwise the same species needs two scores of at least 70% in separate windows 3 to 30 seconds apart. A human score above 20% discards the window. A bird recording or quiz clip also needs the bird to be the highest-scoring sound of the whole window, both times. A cardinal under a louder dog can appear on the display, but its clip is not saved as a cardinal.
@@ -96,7 +119,7 @@ A loud bird can still mask a quiet one. [Our small controlled comparison](docs/o
 
 ### Privacy and storage
 
-The web server binds only to loopback. Access to matches, images you supply and replay requires the per-session key. The app does not upload audio. Live clips are optional and last only for the session, up to 24 hours. Speech screening and a replay cooldown reduce accidental recording and feedback. Clips can still contain voices. Never expose the server or paste its private URL into an issue.
+The station display's web server binds only to loopback. Access to matches, images you supply and replay requires the per-session key. The app does not upload audio unless you turn on the unreleased [sharing](#watch-on-a-phone-or-tablet-unreleased) and then its separate choice for clips. `--home` opens a second server to your local network. Live clips are optional and last only for the session, up to 24 hours. Speech screening and a replay cooldown reduce accidental recording and feedback. Clips can still contain voices. Never expose either server to the internet or paste a private URL or card code into an issue.
 
 A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up to 150 bird matches and 512 events per wildlife log. The viewer hides entries older than 24 hours. Expired rows can remain on disk until another event rewrites the log. The log has no audio. To clear it, stop the listener and move the file aside. Models live in `~/.local/share/backyard-wildlife/models`.
 
@@ -114,7 +137,18 @@ Use the listening dependencies for the Python tests. They use fixtures and dispo
 python -m unittest discover -s tests
 ```
 
-For optional browser checks use Node 22, then run `npm install --no-save --package-lock=false @playwright/test@1.66.1`, `npx playwright install chromium` and `node tests/browser.mjs`. The checks use simulated local responses. See [Contributing](CONTRIBUTING.md).
+For optional browser checks use Node 22.18 or newer.
+
+```sh
+npm install --no-save --package-lock=false @playwright/test@1.66.1
+npx playwright install chromium
+node tests/browser.mjs                      # the station display
+node tests/view.mjs                         # the home page and the sharing site
+python3 -m tools.slice --check              # a simulated station, both pages and a pretend service
+node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs   # what the sharing service accepts
+```
+
+All of them use simulated data and stay on this computer. The [sharing service](cloud/supabase/README.md) has more checks that need Docker. See [Contributing](CONTRIBUTING.md).
 
 ## Credits and terms
 

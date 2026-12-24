@@ -14,6 +14,9 @@ ANIMALS = {
     "Tamiasciurus hudsonicus": "squirrel",
 }
 SPEECH = 0.2  # a human score above this rejects the whole window
+# A clip may leave the station only below this in the window, both halves and the
+# windows on each side. It has not been tested on real voices.
+CLIP_SPEECH = 0.05
 HINT = 0.5  # best local bird in the full window, for the temporary cue
 ANIMAL = 0.6  # top label of the full window is a dog or squirrel
 REPEAT = 0.7  # needs a second window 3 to 30 seconds later
@@ -35,11 +38,12 @@ def _views(x, overlap):
         yield right
 
 
-def analyze(model, pcm, week_number, overlap=True, deadline=None):
+def analyze(model, pcm, week_number, overlap=True, deadline=None, human=None):
     """Include a plausible full-window winner for the temporary listening cue.
 
     With a deadline on the monotonic clock, the extra passes start only if all
     that remain should finish before it, judged by the slowest pass so far.
+    A list given as `human` receives the highest human score of each view scored.
     """
     if len(pcm) != 288000:
         raise ValueError("Expected three seconds of mono signed 16-bit 48 kHz PCM")
@@ -53,6 +57,8 @@ def analyze(model, pcm, week_number, overlap=True, deadline=None):
             if done and began + slowest * (3 - done) > deadline:
                 break
         scores = model.score(view)
+        if human is not None:
+            human.append(float(scores[model.human].max()))
         if deadline is not None:
             slowest = max(slowest, time.monotonic() - began)
         if not np.isfinite(scores).all() or (scores[model.human] > SPEECH).any():
@@ -82,6 +88,31 @@ def analyze(model, pcm, week_number, overlap=True, deadline=None):
         if local(i)
     }
     return False, winner, birds, animal
+
+
+def halves(model, pcm, deadline, slowest):
+    """The highest human score in each half of a window, for a possible clip.
+
+    Each pass starts only if all that remain should finish before the deadline on
+    the monotonic clock. `slowest` is the time of the pass before. Without enough
+    time the result is empty, so the clip cannot be shared.
+    """
+    x = model.np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
+    views = _views(x, True)
+    next(views)
+    human = []
+    for view in views:
+        began = time.monotonic()
+        if began + slowest * (2 - len(human)) > deadline:
+            return []
+        human.append(float(model.score(view)[model.human].max()))
+        slowest = max(slowest, time.monotonic() - began)
+    return human
+
+
+def clear(human):
+    """Whether every score passes the stricter limit. An invalid score does not."""
+    return bool(human) and all(score <= CLIP_SPEECH for score in human)
 
 
 def eligible_primary(winner, birds):
