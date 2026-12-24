@@ -146,6 +146,7 @@ class Name:
             six = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
             six.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             six.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            six.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_RECVPKTINFO, 1)
             six.bind(("::", PORT))
             six.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
             six.settimeout(0.5)
@@ -171,15 +172,19 @@ class Name:
         self._links = {number: True for number in self._links if number in links}
 
     def _run_six(self):
+        group = socket.inet_pton(socket.AF_INET6, GROUP6)
         while self._open:
             try:
-                packet, sender = self._six.recvfrom(9000)
+                packet, about, _, sender = self._six.recvmsg(9000, 64)
                 near = ipaddress.ip_address(sender[0].partition("%")[0])
             except TimeoutError:
                 continue
             except (OSError, ValueError):
                 return
-            if near.is_link_local:
+            # No router passes on what is sent to the group, so this came from here,
+            # whatever address it was sent from.
+            shared = any(data[:16] == group for _, _, data in about)
+            if near.is_link_local or shared:
                 self._look(packet)
 
     def _join(self):

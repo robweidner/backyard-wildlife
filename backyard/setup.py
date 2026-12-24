@@ -108,6 +108,7 @@ class Setup:
         self._agreed = "consent" in self._saved  # to any text, at any time
         if not settings.consented(self._saved):
             self._saved.pop("consent", None)
+        self._saved.pop("ready", None)  # only the last step may say it again
         self.damaged = damaged
         self.places = Places()
         self._lock = threading.RLock()
@@ -215,8 +216,9 @@ class Setup:
             raise Refusal(503, "clock")
         # Until everything else is off, no earlier agreement counts either, also
         # after a restart. Nor do the choices that belonged to it.
+        # The text promises a microphone test before any listening.
         with self._lock:
-            gone = "consent", *OFF
+            gone = "consent", "device", *OFF
             self._saved = {k: v for k, v in self._saved.items() if k not in gone}
         if not self._hold("consent", self._withdraw):  # not while holding the lock
             raise Refusal(503, "unavailable")

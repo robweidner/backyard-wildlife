@@ -257,7 +257,7 @@ Until setup is finished, a station that runs as a service answers the feed with 
 - Setup uses the same pairing, passes and proofs as everything else. There is no second way in, no default password and no open network.
 - `GET /v1/setup` is the only reply that contains the place, rounded to 0.1 degrees. It ends with setup. The feed and the settings never contain it.
 - Its reply also has `claimed`, as above, and `agreed`, which is true if the household agreed before, to this text or an earlier one.
-- An agreement counts only for the exact version it was given for. A station with a new text does not listen until the household was asked again. Setup then opens to the network as at first, and the other answers are kept.
+- An agreement counts only for the exact version it was given for. A station with a new text does not listen until the household was asked again. Setup then opens to the network as at first. Other answers are kept, but the microphone is tested and chosen again, and only `setup-finish` starts listening, also after a restart.
 - Each answer is saved at once. Setup goes on at the same step after a closed page or a power cut.
 
 | Action | Argument | Effect |

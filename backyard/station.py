@@ -264,7 +264,11 @@ class Station:
                 self._pausing -= 1
 
     def again(self):
-        self._keep(ready=False)
+        with self._saving:
+            self._save_again()  # or an agreement that was withdrawn would count again
+            if "consent" in self._unsaved:
+                raise Refusal(503, "unavailable")
+            self._keep(ready=False)
         self._turn()
 
     def _turn(self):
@@ -407,6 +411,7 @@ class Station:
                 home = settings.load(self.folder)["home"]
                 self._try("Ending setup", self._passes().end_setup, home)
         finally:
+            self._save_again()  # what setup still has to save. Closed, it saves nothing
             setup.close()
             with self._gate:  # the door may be moving
                 self._setup = None

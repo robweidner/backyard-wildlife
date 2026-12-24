@@ -521,11 +521,64 @@ class StationTests(unittest.TestCase):
         self.assertEqual(self.act("setup-consent", "2026-12-draft-1")[0], 400)
         self.assertEqual(self.box.opened, 0)
         self.assertEqual(self.act("setup-consent", setup.CONSENT)[0], 204)
-        self.assertEqual(self.ask("GET", "/v1/setup")[1]["step"], "finish")
+        # The text says that the microphone stays off until it is tested.
+        state = self.ask("GET", "/v1/setup")[1]
+        self.assertEqual(
+            (state["step"], state["place"]["latitude"]), ("microphone", 40)
+        )
         self.until(lambda: self.ask("GET", "/v1/setup")[1]["model"]["state"] == "ready")
+        self.assertEqual(self.act("setup-finish", "home")[0], 403)
+        self.assertEqual(self.box.opened, 0)
+        self.assertEqual(self.act("setup-test", MIC)[0], 204)
+        look = lambda: self.ask("GET", "/v1/setup")[1]["test"]["state"]  # noqa: E731
+        self.until(lambda: look() == "done")
+        self.assertEqual(self.act("setup-microphone", MIC)[0], 204)
         self.assertEqual(self.act("setup-finish", "home")[0], 204)
-        self.until(lambda: self.box.opened == 1)
+        self.until(lambda: self.box.opened == 2)
         self.assertEqual(settings.load(self.root)["consent"]["text"], setup.CONSENT)
+
+    def test_after_a_new_agreement_a_restart_does_not_finish_setup(self):
+        self.start(READY | {"consent": {"at": 1782475200, "text": "2026-12-draft-1"}})
+        self.pair()
+        self.assertEqual(self.act("setup-consent", setup.CONSENT)[0], 204)
+        self.assertNotIn("ready", settings.load(self.root))
+        self.stop()
+        self.start()
+        self.assertEqual(self.ask("GET", "/v1/setup")[1]["step"], "microphone")
+        time.sleep(0.3)
+        self.assertEqual(self.box.opened, 0)
+
+    def test_a_failed_agreement_stays_ended_when_setup_starts_again(self):
+        with patch.object(station, "SAVE", 1000):
+            self.start(READY | {"ready": False, "clips": True})
+            self.pair()
+            first = self.station._setup
+            with self.full():
+                self.assertEqual(self.act("setup-consent", setup.CONSENT)[0], 503)
+                self.assertEqual(self.act("setup-again")[0], 503)
+            real, tries = settings.write_private, []
+
+            def once(path, data):  # the card recovers between two writes
+                tries.append(path)
+                if len(tries) == 1:
+                    raise OSError(errno.ENOSPC, "No space left")
+                return real(path, data)
+
+            with patch.object(settings, "write_private", once):
+                self.assertEqual(self.act("setup-again")[0], 503)
+            self.assertEqual(self.act("setup-again")[0], 204)
+            self.until(lambda: self.station._setup not in (None, first))
+            self.assertEqual(self.ask("GET", "/v1/setup")[1]["step"], "consent")
+            self.assertFalse({"consent", "clips"} & {*settings.load(self.root)})
+
+    def test_a_failed_agreement_is_saved_at_the_end_if_the_card_recovers(self):
+        with patch.object(station, "SAVE", 1000):
+            self.start(READY | {"ready": False})
+            self.pair()
+            with self.full():
+                self.assertEqual(self.act("setup-consent", setup.CONSENT)[0], 503)
+            self.stop()
+        self.assertNotIn("consent", settings.load(self.root))
 
     def test_a_failed_agreement_ends_the_older_one(self):
         """Also after a restart, and with the choices that belonged to it."""
@@ -1054,6 +1107,12 @@ class NameTests(unittest.TestCase):
                     return self.left.pop(0)
                 raise OSError
 
+            def recvmsg(self, *_):
+                data, to, sender = self.recvfrom(0)
+                to = socket.inet_pton(socket.AF_INET6, to) + bytes(4)
+                about = socket.IPPROTO_IPV6, socket.IPV6_PKTINFO, to
+                return data, [about], 0, sender
+
             def sendto(self, data, to):
                 sent.append((data, to))
 
@@ -1087,15 +1146,20 @@ class NameTests(unittest.TestCase):
         self.assertTrue(self.name.claimed)
 
     def test_a_false_answer_over_ipv6_is_noticed(self):
-        for data in (self.claim("192.168.7.66"), self.claim("fe80::66", 28)):
-            self.hear([], [(data, ("fe80::66%wlan0", 5353, 0, 3))])
+        false, own = self.claim("192.168.7.66"), self.claim("192.168.7.20")
+        group, box, near, far = discovery.GROUP6, "fe80::20", "fe80::66", "2001:db8::1"
+        for data, to, sender in (
+            (false, group, near),
+            (self.claim("fe80::66", 28), group, near),
+            (false, box, near),
+            (false, group, far),  # only this network can send to the group
+        ):
+            self.hear([], [(data, to, (sender + "%wlan0", 5353, 0, 3))])
             self.until_claimed()
-        self.hear([], [(self.claim("192.168.7.20"), ("fe80::1%wlan0", 5353, 0, 3))])
-        time.sleep(0.1)
-        self.assertFalse(self.name.claimed)
-        self.hear([], [(self.claim("192.168.7.66"), ("2001:db8::1", 5353, 0, 0))])
-        time.sleep(0.1)
-        self.assertFalse(self.name.claimed)
+        for data, to, sender in ((own, group, near), (false, "2001:db8::20", far)):
+            self.hear([], [(data, to, (sender, 5353, 0, 0))])
+            time.sleep(0.1)
+            self.assertFalse(self.name.claimed)
 
     def until_claimed(self):
         end = time.monotonic() + 5
