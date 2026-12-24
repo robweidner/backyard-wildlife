@@ -28,6 +28,7 @@ let card = ""; // kept in this variable only, and only for a short time
 let cardTimer = null;
 let setup = null; // the setup steps, while they last
 let own = false; // this is the box's own screen
+let extra = false; // its Settings window, which opens only after setup
 
 function hold(code) {
   clearTimeout(cardTimer);
@@ -51,6 +52,7 @@ function scanned() {
     // Opened from the box's own screen, which has no other way back.
     const close = document.querySelector("#close");
     close.hidden = false;
+    extra = true;
     close.onclick = () => window.close();
     touchKeys();
     return {};
@@ -155,7 +157,7 @@ function claim(first, message = "") {
     arrive();
   };
   screen(
-    el("h1", {}, first ? "Set up your box" : "Connect with the card"),
+    el("h1", {}, first && !extra ? "Set up your box" : "Connect with the card"),
     el("p", {}, card ? "The card was scanned. Name this device to finish." : "Type the code from the card that came with the box, or scan the card with this device's camera."),
     el("p", { class: "error", role: "alert" }, message),
     form(pair, "Connect", card ? null : cardField(), nameField(kind())),

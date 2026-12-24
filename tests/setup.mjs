@@ -71,7 +71,7 @@ async function check(name, work) {
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("request", (request) => {
       page.sent.push(request.url() + " " + (request.postData() ?? ""));
-      if (new URL(request.url()).hostname !== "127.0.0.1") errors.push("Request to " + request.url());
+      if (!request.url().startsWith("file:") && new URL(request.url()).hostname !== "127.0.0.1") errors.push("Request to " + request.url());
     });
     return page;
   };
@@ -91,6 +91,12 @@ async function check(name, work) {
   console.log(`ok - ${name} (${((performance.now() - start) / 1000).toFixed(1)} s)`);
 }
 
+/** Opens what the station wants on its screen through the launcher's own first page. */
+async function openAsScreen(page, box) {
+  const file = join(box.state, "screen.html");
+  execFileSync(process.env.PYTHON ?? "python3", ["-c", "import sys; from pathlib import Path; from backyard import screen; f = Path(sys.argv[1]); f.write_bytes(screen.page(screen.wanted(f.parent)))", file], { cwd: repo });
+  await page.goto("file://" + file);
+}
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const title = (page, text) => expect(page.getByRole("heading", { level: 1, name: text, exact: true })).toBeVisible();
 const scan = (page, box) => page.goto(box.home + "#" + box.card);
@@ -230,12 +236,34 @@ later("The keyboard alone is enough on the box's own screen", async (box, device
   await title(page, "All done");
   // The screen then shows the station's own display, and phones stay out.
   await expect.poll(() => box.shown().url ?? "").toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#[\w-]{43}$/);
-  await page.goto(box.shown().url);
+  await openAsScreen(page, box);
   await expect(button(page, "Settings")).toBeVisible();
+  await expect(page.locator("#bird")).toHaveText(/Wren|Cardinal/, { timeout: 15000 });
+  assert.equal(new URL(page.url()).hash, "");
   const [popup] = await Promise.all([page.context().waitForEvent("page"), tap(page, "Settings")]);
   await expect(popup.getByRole("heading", { level: 1 })).toBeVisible();
   assert.equal(await popup.evaluate(() => fetch("/v1/feed").then((r) => r.status)), 401, "The screen stayed connected");
   await Promise.all([popup.waitForEvent("close"), tap(popup, "Close")]);
+});
+
+later("The box's screen explains a missing microphone and offers Settings", async (box, device) => {
+  await box.say("screen");
+  const page = await device(SCREEN);
+  await openAsScreen(page, box);
+  await answers(page);
+  await tap(page, "Finish and watch on phones");
+  await expect.poll(() => box.shown().url ?? "").toMatch(/#[\w-]{43}$/);
+  await box.say("unplug");
+  await expect.poll(() => box.shown().title, { timeout: 15000 }).toBe("The microphone is not connected");
+  await openAsScreen(page, box);
+  await title(page, "The microphone is not connected");
+  const [popup] = await Promise.all([page.context().waitForEvent("page"), page.getByRole("link", { name: "Settings" }).click()]);
+  // The screen's own pass ended with setup, so here it needs the card like any device.
+  await title(popup, "Connect with the card");
+  await popup.getByRole("textbox", { name: "Card code" }).fill(box.card);
+  await tap(popup, "Connect");
+  await tap(popup, "Settings");
+  await expect(popup.getByText("The microphone is not connected. Plug it back in")).toBeVisible();
 });
 
 later("The box's screen hands setup to one phone", async (box, device) => {

@@ -177,6 +177,8 @@ def check(names):
         models,
         overlap,
         places,
+        screen,
+        service,
         share,
         sightings,
         simulate,
@@ -187,7 +189,7 @@ def check(names):
     assert audio.WINDOW == 288000 and listener and models and overlap and weather
     assert len(sightings.HEADER) == 44 and simulate and share
     assert home.page_files().keys() >= {"/" + name for name in home.PAGE}
-    assert station and len(card.squares("check")) == card.SIZE
+    assert station and screen and service and len(card.squares("check")) == card.SIZE
     if not places.Places().search("Philadelphia, PA"):
         raise ValueError("The list of places is incomplete")
     demo = Demo(names)

@@ -14,9 +14,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from backyard import discovery, passes, settings, setup, station
+from backyard import discovery, listener, passes, settings, setup, station
+from backyard.hardware import Hardware
 from backyard.passes import next_card, proof
 from backyard.simulate import Pretend
 
@@ -169,6 +171,51 @@ class StationTests(unittest.TestCase):
             self.box.time_known = True
             self.until(lambda: self.box.opened == 1)
 
+    def test_the_real_recorder_is_not_called_without_leave(self):
+        """The real listener, with a fake in the place of arecord."""
+        commands = []
+
+        def recorder(command, **options):
+            commands.append(command[0])
+            raise OSError("No recorder in tests")
+
+        class Real(Hardware):
+            def microphones(self):
+                return [(MIC, "Fake")]
+
+        self.box = Real()
+        self.box.clock = lambda: True
+        no_model = SimpleNamespace(Model=lambda *_: SimpleNamespace(np=None))
+        with (
+            patch.object(listener, "models", no_model),
+            patch.object(listener.overlap, "scan", lambda *_: None),
+            patch.object(
+                listener,
+                "subprocess",
+                SimpleNamespace(Popen=recorder, PIPE=subprocess.PIPE),
+            ),
+        ):
+            cases = {
+                "no consent": {"consent": None},
+                "setup not finished": {"ready": False},
+                "paused": {},
+                "wrong clock": {},
+            }
+            for name, change in cases.items():
+                with self.subTest(name):
+                    if name == "paused":
+                        (self.root / "PAUSE").touch()
+                    self.box.clock = lambda name=name: name != "wrong clock"
+                    self.start(READY | change)
+                    time.sleep(0.3)
+                    self.stop()
+                    (self.root / "PAUSE").unlink(missing_ok=True)
+                    self.assertEqual(commands, [])
+            self.box.clock = lambda: True
+            self.start(READY)  # and with everything in order it is
+            self.until(lambda: commands)
+            self.assertEqual(set(commands), {"arecord"})
+
     def test_pause_and_resume_from_a_phone(self):
         with patch.object(station, "LOOK", 0.05):
             self.start(READY)
@@ -239,12 +286,16 @@ class StationTests(unittest.TestCase):
         self.start(READY)
         self.pair()
         self.until(lambda: (self.root / "history.json").exists())
+        (self.root / station.BROWSER).mkdir()  # the screen's program empties it
         old, cookie = self.card, self.cookie
         self.assertEqual(self.act("erase")[0], 204)
         self.assertEqual(self.cookie, "")
         self.until(lambda: "#screen-" in self.shown().get("url", ""))
         left = {p.name for p in self.root.iterdir()}
-        self.assertEqual(left, {"card.code", "passes.json", station.SHOWN})
+        self.assertEqual(
+            left,
+            {"card.code", "passes.json", station.SHOWN, station.BROWSER, station.WIPE},
+        )
         new = next_card(old, self.nonce)
         self.assertTrue(self.shown()["url"].endswith(new))
         self.cookie = cookie

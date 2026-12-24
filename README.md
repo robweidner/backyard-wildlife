@@ -121,6 +121,8 @@ It has two separate parts:
 
 `python -m backyard --station` runs the station as a household box. It asks for its settings on a page that a phone opens by scanning a card, or on the box's own screen. It then listens, and starts again after a power cut without anyone's help. [Setting up a box](docs/setup.md) describes the steps, the card and what a neighbor could do.
 
+To start it at power-on, with or without a screen, see [Start at power-on](docs/services.md). That page also says how to pause, stop and remove it.
+
 Try it on this computer with a pretend microphone, download and birds:
 
 ```sh
@@ -159,7 +161,7 @@ A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up t
 
 For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. A station that listened with v0.1.1 or earlier must run `--fetch-models` again, because this version uses different model files. The earlier files in the models folder are no longer read. Keep them if you may go back to v0.1.1, which cannot listen without them. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
 
-To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
+To uninstall, [remove the services](docs/services.md#pause-stop-and-remove) if you installed them, and stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
 
 ## Development
 

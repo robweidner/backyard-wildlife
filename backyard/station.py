@@ -21,6 +21,8 @@ from .sightings import Sightings, write_private
 NAME = "My backyard"
 SHOWN = "screen.json"  # what the attached screen should show, for backyard.screen
 ERASE = "erase.wanted"
+BROWSER = "browser"  # the attached screen's own browser profile
+WIPE = "browser.erase"
 PERSONAL = (  # everything an owner made, but not the bird model
     settings.FILE,
     "settings.damaged",
@@ -172,6 +174,8 @@ class Station:
         if (self.folder / ERASE).exists():
             for name in PERSONAL:
                 (self.folder / name).unlink(missing_ok=True)
+            if (self.folder / BROWSER).exists():  # its own program empties it
+                write_private(self.folder / WIPE, b"")
             write_private(self.folder / ERASE, None)
             self._shown = None
 
@@ -291,8 +295,7 @@ class Station:
             if self.pause.exists():
                 self._say(
                     "Listening is paused",
-                    "The microphone is off. Turn listening on again in Settings, "
-                    "on a phone or tablet that is connected to this box.",
+                    "The microphone is off. Turn listening on again in Settings.",
                 )
                 self._change.wait(LOOK)
                 continue

@@ -304,7 +304,10 @@ class Passes:
 
     def pair_owner(self, name, replaces=None, lent=False):
         with self._lock:
-            token = self._add(label(name), "owner", replaces)
+            if label(name) == SCREEN:  # a restarted browser takes its own place
+                kept = [d for d in self._live() if d["label"] != SCREEN]
+                self._update(devices=kept)
+            token = self._add(name, "owner", replaces)
             if lent and self._lent:
                 self._lent[2] = self._saved["next"] - 1
             return token
