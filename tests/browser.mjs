@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { checkStartPage } from "./start-page.mjs";
 
 const { chromium, expect } = createRequire(import.meta.url)("@playwright/test");
 const browser = await chromium.launch({
@@ -11,6 +12,7 @@ const browser = await chromium.launch({
   args: ["--mute-audio", "--autoplay-policy=no-user-gesture-required"],
 });
 try {
+  await checkStartPage(browser);
   const page = await browser.newPage({
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
