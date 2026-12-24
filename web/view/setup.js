@@ -144,7 +144,7 @@ export function setUp(tools, own) {
           el("h2", {}, "Does everyone at home agree?"),
           el("p", {}, "Ask the people who live here first. Tell visitors and people who work here too. Point the microphone at the yard, away from places where people talk, and away from the neighbors."),
           el("p", {}, "Do not use the box to listen to people."),
-          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings with the code from your card."),
+          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings on a connected phone or on the box's own screen. The box's screen must first be connected with the code from your card. Starting again after a pause always needs that code."),
           state.agreed || state.damaged ? el("p", { class: "why" }, "Agreeing here again turns off sharing outside your home and sound on phones. You can turn them on again later in Settings.") : null,
           clock,
           act("Everyone here agrees", () => answer("setup-consent", state.consent), "main"),

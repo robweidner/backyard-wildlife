@@ -291,6 +291,9 @@ dialog::backdrop {
   border-left: 0.25rem solid #f6d98a;
   background: #ffffff14;
 }
+#paused {
+  margin-bottom: 1rem;
+}
 
 /* Setup */
 select {

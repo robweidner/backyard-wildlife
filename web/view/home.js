@@ -22,6 +22,7 @@ const problem = (error) =>
 
 const root = document.querySelector("#view");
 const menu = document.querySelector("#menu");
+const paused = document.querySelector("#paused");
 let view = null;
 let redraw = null; // refreshes the settings while a link is under way
 let card = ""; // kept in this variable only, and only for a short time
@@ -98,7 +99,7 @@ function screen(...parts) {
   view?.stop();
   view = null;
   clearTimeout(redraw);
-  menu.hidden = true;
+  menu.hidden = paused.hidden = true;
   root.replaceChildren(el("main", { class: "card" }, ...parts));
   root.querySelector("h1")?.setAttribute("tabindex", "-1");
   root.querySelector("h1")?.focus();
@@ -244,14 +245,25 @@ function watchBirds() {
   hold("");
   clearTimeout(redraw);
   view?.stop();
-  view = watch(root, {
+  const mine = (view = watch(root, {
     every: 5000,
-    feed: () => json("GET", "/v1/feed"),
+    feed: async () => {
+      const feed = await json("GET", "/v1/feed");
+      // A late answer must not say this over another page.
+      if (view && view === mine) sayPaused(feed.station?.state === "paused");
+      return feed;
+    },
     clip: async (id) => (await call("GET", "/v1/clips/" + id)).arrayBuffer(),
     lost,
-  });
+  }));
   menu.replaceChildren(el("button", { type: "button", onclick: settings }, "Settings"));
   menu.hidden = false;
+}
+
+function sayPaused(yes) {
+  const words = yes ? PAUSED : "";
+  if (paused.textContent !== words) paused.textContent = words;
+  paused.hidden = !yes;
 }
 
 /** Asks for the card if needed, then does one action. */
@@ -259,7 +271,7 @@ async function change(action, arg) {
   if (!card) {
     const answer = await ask({
       title: "Card code needed",
-      body: [setup ? "Scan the card again, or type its code. Setup then goes on at this step." : "Every change needs the code from the box's card. This page forgets it after five minutes."],
+      body: [setup ? "Scan the card again, or type its code. Setup then goes on at this step." : "This needs the code from the box's card. This page forgets it after five minutes."],
       fields: [cardField()],
       yes: "Continue",
     });
@@ -271,23 +283,30 @@ async function change(action, arg) {
 
 async function settings() {
   const name = view?.name() ?? "the box";
-  let now;
   try {
-    now = await json("GET", "/v1/settings");
+    showSettings(await choices(), name);
   } catch (error) {
     if (error.status === 401) return begin({ lost: true });
     if (error.code === "setting_up") return arrive();
-    if (error.status !== 403)
-      return void ask({ title: "Settings", body: [problem(error)], no: null });
+    ask({ title: "Settings", body: [problem(error)], no: null });
   }
-  showSettings(now, name);
+}
+
+/** Everything an owner may see, or for other devices only whether the box listens. */
+async function choices() {
+  const not = (error) => {
+    if (error.status !== 403) throw error;
+    return null;
+  };
+  const now = await json("GET", "/v1/settings").catch(not);
+  return now ?? { watcher: true, box: await json("GET", "/v1/listening").catch(not) };
 }
 
 function showSettings(now, name, message = "") {
   const error = el("p", { class: "error", role: "alert" }, message);
   const again = async (note = "") => {
     // Someone may have gone back to the birds while the box was answering.
-    const fresh = await json("GET", "/v1/settings");
+    const fresh = await choices();
     if (error.isConnected) showSettings(fresh, name, note);
   };
   const act = (label, work, kind = "") => {
@@ -313,10 +332,24 @@ function showSettings(now, name, message = "") {
     await call("DELETE", "/v1/pass");
     begin({ lost: true });
   });
-  if (!now) {
+  const pause = act("Pause listening", async () => {
+    const sure = await ask({
+      title: "Pause listening?",
+      body: ["The microphone goes off now. To start it again, someone needs the code from the box's card."],
+      yes: "Pause",
+    });
+    if (!sure) return;
+    await call("POST", "/v1/pause");
+    await again();
+  });
+  if (now.watcher) {
+    const { box } = now;
     screen(
       el("h1", {}, "Settings"),
-      el("p", {}, "This device can only watch and listen. Connect it with the card to change settings."),
+      el("p", {}, `This device can watch and play sounds${box ? ", and it can pause listening" : ""}. Connect it with the card to change anything else.`),
+      box?.unsaved ? el("p", { class: "why" }, UNSAVED) : null,
+      box ? el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : PAUSED) : null,
+      box?.listening ? el("div", { class: "row" }, pause) : null,
       error,
       el("div", { class: "row" }, back, el("button", { type: "button", onclick: () => claim(false) }, "I have the card"), leave),
     );
@@ -395,7 +428,7 @@ function showSettings(now, name, message = "") {
       act(now.near_screen ? "Stop pausing" : "Pause while playing", set("near-screen", now.near_screen ? "off" : "on")),
     ),
     sharing(now.sharing ?? { state: "off" }, { act, set, again, name }),
-    now.box ? boxSection(now.box, { act, set, again }) : null,
+    now.box ? boxSection(now.box, { act, set, again, pause }) : null,
     cardSection(now.box, { act }),
   );
   if (["linking", "confirm"].includes(now.sharing?.state))
@@ -417,9 +450,10 @@ const TROUBLE = {
   microphone: "The microphone is not connected. Plug it back in, and listening starts again.",
   listening: "Listening keeps stopping. Unplug the box, wait ten seconds, and plug it in again. If that does not help, choose Change setup.",
 };
+const PAUSED = "Listening is paused. The microphone is off. To start it again you need the code from the box's card.";
 const UNSAVED = "This works now, but the box could not save it. It keeps trying. If the box restarts before then, it goes back to how it was.";
 /** Things only a box that runs by itself can do. */
-function boxSection(box, { act, set, again }) {
+function boxSection(box, { act, set, again, pause }) {
   const phonesOff = act("Turn off watching on phones", async () => {
     const agreed = await ask({
       title: "Turn off watching on phones?",
@@ -457,8 +491,8 @@ function boxSection(box, { act, set, again }) {
     box.claimed ? el("p", { class: "why", role: "alert" }, CLAIMED) : null,
     box.unsaved ? el("p", { class: "why" }, UNSAVED) : null,
     box.problem ? el("p", { class: "why" }, TROUBLE[box.problem] ?? TROUBLE.listening) : null,
-    el("p", {}, box.listening ? "Listening is on." : "Listening is paused. The microphone is off."),
-    act(box.listening ? "Pause listening" : "Turn listening on again", set("listening", box.listening ? "off" : "on")),
+    el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : PAUSED),
+    box.listening ? pause : act("Turn listening on again", set("listening", "on")),
     el("div", { class: "row" }, redo, own || location.hostname === "127.0.0.1" ? phonesOn : null, phonesOff),
   );
 }
@@ -504,7 +538,7 @@ function cardSection(box, { act }) {
     });
     if (agreed) await newCard("erase", box);
   }, "risk");
-  return el("section", { id: "card" }, el("h2", {}, "The card"), el("p", {}, "Every change needs the card. Keep it private and away from the box."), el("div", { class: "row" }, renew, box ? erase : null));
+  return el("section", { id: "card" }, el("h2", {}, "The card"), el("p", {}, "Every change needs the card, except pausing. Keep it private and away from the box."), el("div", { class: "row" }, renew, box ? erase : null));
 }
 
 const REASONS = {

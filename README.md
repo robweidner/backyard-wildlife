@@ -112,7 +112,7 @@ The station checks for new conditions about every 15 minutes. It shows the readi
 
 It has two separate parts:
 
-- **Home viewing.** `--home` serves a second page on port 8780 for devices on your own network. The first device pairs with a card code that the station creates. Others join with an eight-digit code. Bird sounds on these screens are a separate choice, off at first. Home traffic is plain HTTP. Someone already on your Wi-Fi who can intercept it could read the page or copy a device's access. Changes also need the card code.
+- **Home viewing.** `--home` serves a second page on port 8780 for devices on your own network. The first device pairs with a card code that the station creates. Others join with an eight-digit code. Bird sounds on these screens are a separate choice, off at first. Home traffic is plain HTTP. Someone already on your Wi-Fi who can intercept it could read the page or copy a device's access. A connected device can also pause a station that runs as a service. Starting it again and every other change also need the card code.
 - **Sharing.** `--home --share-url ADDRESS` lets the owner link the station to a sharing service from the settings page. Nothing is sent until the owner turns sharing on and confirms the account. It then sends bird names, the times they were heard, and the station's name, state, last reading and software versions. Sound clips are a second choice, also off. The [station protocol](docs/protocol.md) lists everything that is sent.
 
 **Shared clips can contain voices.** The station looks for speech before it sends a clip, but this has not been tested on real voices. Do not rely on it. Share clips only if everyone who may be heard agrees.

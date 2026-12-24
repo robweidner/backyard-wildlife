@@ -363,6 +363,104 @@ class StationTests(unittest.TestCase):
             self.until(lambda: self.box.opened >= 2)
             self.assertFalse((self.root / "PAUSE").exists())
 
+    def test_a_pass_pauses_and_only_the_card_starts_it_again(self):
+        with patch.object(station, "LOOK", 0.05):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            self.assertEqual(self.ask("POST", "/v1/pause"), (204, None))
+            self.assertEqual(
+                self.ask("GET", "/v1/listening"),
+                (200, {"v": 1, "listening": False, "unsaved": False}),
+            )
+            self.until(lambda: self.shown().get("title") == "Listening is paused")
+            self.assertTrue((self.root / "PAUSE").exists())
+            self.assertEqual(self.act("listening", "on", card="0" * 16)[0], 401)
+            time.sleep(0.3)
+            self.assertEqual(self.box.opened, 1)
+            self.stop()
+            self.start()  # as after a power cut
+            self.until(lambda: self.shown().get("title") == "Listening is paused")
+            self.assertEqual(self.box.opened, 1)
+            self.assertEqual(self.act("listening", "on")[0], 204)
+            self.until(lambda: self.box.opened == 2)
+
+    def test_pausing_again_leaves_the_first_pause_alone(self):
+        with patch.object(station, "SAVE", 0.05):
+            self.start(READY)
+            self.pair()
+            self.assertEqual(self.ask("POST", "/v1/pause")[0], 204)
+            file = self.root / "PAUSE"
+            file.write_text("by hand")
+            before = file.stat()
+            for full in (contextlib.nullcontext(), self.full()):
+                with full:  # nothing has to be saved, so nothing can fail
+                    self.assertEqual(self.ask("POST", "/v1/pause"), (204, None))
+                    self.assertEqual(self.act("listening", "off"), (204, None))
+                    time.sleep(0.2)
+            after = file.stat()
+            self.assertEqual(
+                (before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns)
+            )
+            self.assertFalse(self.box_says()["listening"])
+
+    def test_a_pause_by_pass_holds_when_the_card_is_full(self):
+        with patch.object(station, "SAVE", 0.05):
+            self.start(READY)
+            self.pair()
+            with self.full():
+                for _ in range(2):  # the second one must not lose the first
+                    said = self.ask("POST", "/v1/pause")
+                    self.assertEqual(said, (200, {"v": 1, "unsaved": True}))
+                time.sleep(0.2)
+                said = self.ask("GET", "/v1/listening")[1]
+                self.assertEqual((said["listening"], said["unsaved"]), (False, True))
+            self.until(lambda: (self.root / "PAUSE").exists())
+            self.assertFalse(self.ask("GET", "/v1/listening")[1]["unsaved"])
+
+    def test_a_start_waits_for_a_pause_that_is_being_saved(self):
+        self.start(READY)
+        box, real = self.station, station.write_private
+        begun, go = threading.Event(), threading.Event()
+
+        def slow(path, data):
+            if path.name == "PAUSE":
+                begun.set()
+                go.wait(5)
+            return real(path, data)
+
+        with patch.object(station, "write_private", slow):
+            pause = threading.Thread(target=box.listen, args=(False,))
+            again = threading.Thread(target=box.listen, args=(True,))
+            pause.start()
+            self.assertTrue(begun.wait(5))
+            again.start()
+            again.join(0.2)
+            self.assertTrue(again.is_alive())
+            go.set()
+            pause.join(5)
+            again.join(5)
+        self.assertTrue(box.hearing()["listening"])
+        self.assertFalse((self.root / "PAUSE").exists())
+
+    def test_a_pause_ends_a_microphone_test(self):
+        self.start()
+        self.pair()
+        self.box.fast = False  # so the test takes its full time
+        for action, arg in (
+            ("setup-consent", setup.CONSENT), ("setup-place", "40,-75.1"),
+            ("setup-zone", "UTC"), ("setup-model", setup.TERMS), ("setup-test", MIC),
+        ):  # fmt: skip
+            self.assertEqual(self.act(action, arg)[0], 204, action)
+        look = lambda: self.ask("GET", "/v1/setup")[1]  # noqa: E731
+        self.until(lambda: look()["test"]["level"])
+        self.assertEqual(self.ask("POST", "/v1/pause")[0], 204)
+        self.until(lambda: look()["test"]["state"] != "running", 1)
+        self.assertEqual(look()["test"]["state"], "off")
+        self.assertTrue(look()["paused"])
+        self.assertEqual(self.act("setup-microphone", MIC)[0], 403)
+        self.assertEqual(self.act("setup-test", MIC)[0], 403)
+
     def test_an_unsaved_pause_is_said_on_the_screen(self):
         with patch.object(station, "LOOK", 0.05):
             self.start(READY)

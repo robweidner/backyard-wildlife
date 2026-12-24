@@ -109,9 +109,9 @@ class Station:
         while not self._end.wait(SAVE):
             self._save_again()
 
-    def _told(self):
+    def _told(self, *names):
         """For the page that asked: whether it still has to be saved."""
-        return {"unsaved": True} if {"pause", "home"} & {*self._unsaved} else None
+        return {"unsaved": True} if {*names} & {*self._unsaved} else None
 
     # The home door, open to the network only during setup or by choice.
 
@@ -188,7 +188,7 @@ class Station:
     def status(self):
         return {
             "listening": not self.paused(),
-            "unsaved": bool(self._told()),
+            "unsaved": bool(self._told("pause", "home")),
             "claimed": self.claimed,
             "problem": self.problem,
             "screen": self.hardware.screen(),
@@ -205,18 +205,26 @@ class Station:
                 self._wanted["home"] = False
                 self._hold("home", self._keep)
         self._later(on)
-        return self._told()
+        return self._told("home")
+
+    def hearing(self):
+        """What a device that can only watch may know about the microphone."""
+        with self._saving:
+            unsaved = bool(self._told("pause"))
+            return {"listening": not self.paused(), "unsaved": unsaved}
 
     def listen(self, on):
+        """Pause, or go on. A pause has no end of its own, and pausing again leaves
+        the first one as it is."""
         with self._saving:
             if on:
                 if self.pause.exists():
                     self.pause.unlink()
                 self._unsaved.pop("pause", None)
                 self._retry.set()
-            else:
+            elif not self.pause.exists():
                 self._hold("pause", lambda: write_private(self.pause, b""))
-        return self._told()
+            return self._told("pause")
 
     def again(self):
         self._keep(ready=False)
@@ -453,7 +461,8 @@ class Station:
         while not self._change.is_set():
             self._retry.clear()
             if self.paused():
-                text = "The microphone is off. Turn listening on again in Settings."
+                text = "The microphone is off. Turn listening on again in Settings, "
+                text += "with the code from the card."
                 held = "pause" in self._unsaved
                 self._say("Listening is paused", text + (UNSAVED if held else ""))
                 self._change.wait(LOOK)

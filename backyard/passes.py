@@ -1,7 +1,8 @@
 """Paired devices, the card code and one-use proofs for the home door.
 
-A pass alone can only look and listen. Every change also needs a proof made with
-the code on the station's card. Only hashes of passes are saved.
+A pass alone can only look, play clips and pause the station's listening. Every
+other change also needs a proof made with the code on the station's card. Only
+hashes of passes are saved.
 """
 
 import hashlib

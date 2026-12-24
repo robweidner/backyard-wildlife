@@ -2,7 +2,8 @@
 
 It is separate from the station's own loopback display. It answers only what
 docs/protocol.md lists, and it has its own limits so a stuck phone cannot hold up
-the listener. Home traffic is plain HTTP, so a pass alone can never change anything.
+the listener. Home traffic is plain HTTP, so a pass alone can only do one thing to the
+station: pause its listening. Starting it again needs the card, like every change.
 """
 
 import http.client
@@ -342,6 +343,18 @@ class Handler(BaseHTTPRequestHandler):
             self.renewed = (token, LIFE)
         return device
 
+    def control(self):
+        if self.server.control is None:
+            raise Refusal(403, "not_allowed")
+        return self.server.control
+
+    def no_body(self):
+        if (
+            self.headers.get_all("Content-Length", ["0"]) != ["0"]
+            or "Transfer-Encoding" in self.headers
+        ):
+            raise Refusal(400, "bad_request")
+
     def body(self, fields):
         sizes = self.headers.get_all("Content-Length", [])
         if (
@@ -421,6 +434,9 @@ class Handler(BaseHTTPRequestHandler):
             if server.passes.choice("near_screen"):
                 server.pause(device["device"])
             return self.respond(200, clip, "audio/wav")
+        if self.path == "/v1/listening":
+            self.device()
+            return self.reply(self.control().hearing())
         if self.path == "/v1/settings":
             self.device("owner")
             return self.settings()
@@ -479,11 +495,7 @@ class Handler(BaseHTTPRequestHandler):
     def post(self):
         passes = self.server.passes
         if self.path == "/v1/challenge":
-            if (
-                self.headers.get_all("Content-Length", ["0"]) != ["0"]
-                or "Transfer-Encoding" in self.headers
-            ):
-                raise Refusal(400, "bad_request")
+            self.no_body()
             device, _ = passes.check(self.token())
             owner = device and device["role"] == "owner"
             nonce = passes.challenge(
@@ -494,6 +506,12 @@ class Handler(BaseHTTPRequestHandler):
             ask = self.body({"code": r"[0-9]{8}", "label": r"[^\0]{1,40}"})
             token = passes.pair_viewer(ask["code"], ask["label"], self.replaces())
             return self.respond(204, cookie=(token, LIFE))
+        if self.path == "/v1/pause":
+            # The one change without a proof. It can only turn the microphone off.
+            self.no_body()
+            self.device()
+            result = self.control().listen(False)
+            return self.reply(result) if result else self.respond(204)
         if self.path == "/v1/owner":
             return self.owner()
         raise Refusal(404, "not_found")

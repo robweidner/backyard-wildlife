@@ -19,7 +19,7 @@ from . import settings
 from .passes import Refusal
 from .places import Places
 
-CONSENT = "2026-12-draft-2"  # the version of the consent text in web/view/setup.js
+CONSENT = "2026-12-draft-3"  # the version of the consent text in web/view/setup.js
 TERMS = "2026-12-draft-1"  # the same for the bird model's terms
 TEST = 12  # seconds
 OFF = ("clips", "weather", "bats")  # the consent text says nothing of these
@@ -244,13 +244,17 @@ class Setup:
             self._tester.start()
 
     def _listen(self, device):
-        """Show how loud it is, keep nothing, and end after a few seconds."""
+        """Show how loud it is, keep nothing, and end after a few seconds or as soon
+        as someone pauses listening. A test that was cut short counts for nothing."""
         end, state = tick() + TEST, "failed"
         try:
             with closing(self._hardware.hear(device, TEST)) as levels:
                 for level in levels:
                     left = end - tick()
                     if left <= 0 or self._closed.is_set():
+                        break
+                    if self._paused():
+                        state = "off"
                         break
                     state = "done"
                     with self._lock:

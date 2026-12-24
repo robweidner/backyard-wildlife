@@ -237,6 +237,7 @@ function box() {
     }
     if (!state.role) return fail(401, "not_paired");
     if (what === "GET /v1/feed") return { json: state.feed };
+    if (what === "GET /v1/listening") return fail(403, "not_allowed"); // as when started by hand
     if (what === "GET /v1/settings") return state.role === "owner" ? { json: state.settings } : fail(403, "not_allowed");
     if (what === "DELETE /v1/pass") {
       state.role = null;
@@ -439,7 +440,8 @@ try {
     await expect(t.page.locator(".name")).toHaveCount(2);
     assert.deepEqual(station.pairs, [example("pair")]);
     await t.press(t.button("Settings"));
-    await expect(t.page.getByText("can only watch and listen")).toBeVisible();
+    await expect(t.button("Pause listening")).toHaveCount(0);
+    await expect(t.page.getByText("This device can watch and play sounds. Connect it")).toBeVisible();
     await t.press(t.button("Disconnect this device"));
     await t.press(t.button("Disconnect"));
     await expect(t.page.getByRole("heading", { level: 1 })).toHaveText("Connect this device");

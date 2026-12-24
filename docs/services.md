@@ -60,7 +60,8 @@ The screen's service is not in the `input` group, because that group can read ev
 
 | To do this | Do that |
 | --- | --- |
-| Pause listening | **Pause listening** in Settings on a phone or the screen. It stays paused after a restart. |
+| Pause listening | **Pause listening** in Settings on any connected phone. No card code is needed. The box's own screen can do it too, after it was connected once with the code. It stays paused after a restart. |
+| Listen again | **Turn listening on again** in Settings, with the code from the card |
 | Pause from a terminal | `touch ~/.local/state/backyard-wildlife/PAUSE`, and remove that file to go on |
 | Stop until the next start | `sudo systemctl stop yard-chorus` |
 | Never start again | `sudo systemctl disable --now yard-chorus yard-chorus-screen` |

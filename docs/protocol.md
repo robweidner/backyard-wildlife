@@ -100,7 +100,7 @@ One clip is the exact three-second window that matched, resampled to 32,000 Hz.
 - The home door must not depend on `Sec-Fetch-Site`. Browsers leave it out on plain HTTP addresses.
 - The home door sends no cross-origin headers. All page files come from the station.
 
-**What plain HTTP means.** Home traffic is not encrypted beyond the Wi-Fi's own protection. Someone already on the network who can intercept traffic could read the feed, or copy a pass until it is removed. That is why a pass alone can only view, and why every change also needs the card code.
+**What plain HTTP means.** Home traffic is not encrypted beyond the Wi-Fi's own protection. Someone already on the network who can intercept traffic could read the feed, or copy a pass until it is removed. That is why a pass alone can only view and pause listening, and why every other change also needs the card code. Someone who copied a pass could keep pausing the station until that device is removed. They could never start its microphone.
 
 ### Card code
 
@@ -162,6 +162,8 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `GET /v1/feed` | Any pass | The feed |
 | `GET /v1/clips/{id}` | Any pass, and home clips on | One clip |
 | `DELETE /v1/pass` | Any pass | Forgets this device |
+| `GET /v1/listening` | Any pass | `{"v":1,"listening":true,"unsaved":false}` |
+| `POST /v1/pause` | Any pass, and no body | Pauses listening |
 | `GET /v1/settings` | Owner pass | Current choices, paired devices and sharing state |
 | `POST /v1/owner` | Proof, and an owner pass except for `pair-owner` | Result of the action |
 
@@ -198,15 +200,17 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `share-erase` | empty | Stops sharing and asks the cloud to delete everything |
 | `new-card` | empty | Replaces the card code. Paired devices stay. |
 | `home-viewing` | `on` or `off` | Opens the home door to the network, or keeps it on the station itself |
-| `listening` | `on` or `off` | Resumes or pauses listening |
+| `listening` | `on` or `off` | Resumes or pauses listening. Only this action resumes it. |
 | `setup-again` | empty | Goes back to first setup with the answers kept. Listening stops until it is finished. |
 | `erase` | empty | Deletes the birds, the settings and every pass, and replaces the card code. Refused with `not_allowed` while sharing is on or the station still holds a key, because it could not ask the cloud for a deletion afterwards. |
 | `setup-…` | See [first setup](#first-setup) | One answer. Refused with `not_allowed` when setup is over. |
 
-`home-viewing`, `listening`, `setup-again` and `erase` work only on a station that runs as a service. Its settings then also have `box`: `listening`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
+`home-viewing`, `listening`, `setup-again`, `erase` and the two requests about listening work only on a station that runs as a service. Others answer `not_allowed`. Its settings then also have `box`: `listening`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
 
 - `claimed` is true once another device answered for the station's `.local` name with an address that the station never had. The page must warn the owner.
 - `unsaved` is true while listening is paused or home viewing is off, but the station could not save that yet. The station must stop first and save second, and must keep trying. The reply to `listening` and `home-viewing` is then `{"v":1,"unsaved":true}` instead of 204.
+- `POST /v1/pause` is the only change that needs no proof, because it can only turn the microphone off. Owners and viewers may use it, also during first setup. It answers like `listening`, and the rules for `Host` and `Origin` hold. A pause has no end of its own. Pausing a paused station changes nothing, so a second pause can neither shorten nor replace the first.
+- The cloud has no request that pauses or resumes a station, and a station must not take one from a cloud reply.
 - `erase` first saves the wish together with the new card code. After a 503 or no reply to `erase` or `new-card`, the page must show the new code and say that either code may be the valid one.
 - `home-viewing` is refused with `not_allowed` during first setup.
 

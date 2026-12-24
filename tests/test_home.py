@@ -692,6 +692,125 @@ class HomeTests(DoorCase):
         self.assertEqual(results, [200] * 30)
 
 
+class FakeControl:
+    """A station that runs by itself, as far as pausing goes."""
+
+    def __init__(self):
+        self.on, self.calls, self.reply = True, [], None
+
+    def hearing(self):
+        return {"listening": self.on, "unsaved": bool(self.reply)}
+
+    def listen(self, on):
+        self.on = on
+        self.calls.append(on)
+        return self.reply
+
+
+class PauseTests(DoorCase):
+    """A pass can pause listening, and nothing but the card starts it again."""
+
+    def setUp(self):
+        super().setUp()
+        self.control = self.box.door.control = FakeControl()
+
+    def pause(self, cookie=None, body=None, **headers):
+        return self.ask("POST", "/v1/pause", body, cookie, **headers)
+
+    def refused(self, reply, *wanted):
+        self.assertEqual(self.code(reply), wanted)
+        self.assertEqual(self.control.calls, [])
+
+    def test_every_connected_device_can_pause(self):
+        owner = self.owner()
+        for cookie in (owner, self.viewer(owner)):
+            self.control.on = True
+            self.assertEqual(self.pause(cookie), (204, b""))
+            self.assertEqual(
+                self.ask("GET", "/v1/listening", cookie=cookie),
+                (200, {"v": 1, "listening": False, "unsaved": False}),
+            )
+        self.control.reply = {"unsaved": True}
+        self.assertEqual(self.pause(owner), (200, {"v": 1, "unsaved": True}))
+        self.assertEqual(self.control.calls, [False] * 3)
+
+    def test_a_missing_expired_or_removed_pass_can_do_nothing(self):
+        owner, second = self.owner(), self.owner()
+        viewer = self.viewer(owner)
+        for cookie in (None, "", "x", "A" * 43, owner[:-1], owner + "A"):
+            with self.subTest(cookie):
+                self.refused(self.pause(cookie), 401, "not_paired")
+        now = time.time()
+        with patch.object(self.box.door.passes, "_now", lambda: now + 91 * 86400):
+            for cookie in (owner, viewer):
+                self.refused(self.pause(cookie), 401, "not_paired")
+        for number in ("2", "3"):
+            self.assertEqual(self.act("remove-device", number, owner)[0], 204)
+        for cookie in (second, viewer):
+            self.refused(self.pause(cookie), 401, "not_paired")
+            reply = self.ask("GET", "/v1/listening", cookie=cookie)
+            self.refused(reply, 401, "not_paired")
+        self.assertEqual(self.ask("DELETE", "/v1/pass", cookie=owner)[0], 204)
+        self.refused(self.pause(owner), 401, "not_paired")
+
+    def test_starting_again_needs_the_card(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        self.assertEqual(self.pause(viewer)[0], 204)
+        self.control.calls.clear()
+        plain = {"v": 1, "action": "listening", "arg": "on"}
+        for cookie in (owner, viewer):
+            self.refused(
+                self.ask("POST", "/v1/owner", plain, cookie), 400, "bad_request"
+            )
+            for body in (b"on", {"v": 1, "listening": True}, {"v": 1, "arg": "on"}):
+                self.refused(self.pause(cookie, body), 400, "bad_request")
+            for path in ("/v1/pause?on", "/v1/pause/on", "/v1/resume"):
+                self.refused(self.ask("POST", path, cookie=cookie), 404, "not_found")
+            reply = self.ask("POST", "/v1/listening", cookie=cookie)
+            self.refused(reply, 404, "not_found")
+        wrong = self.act("listening", "on", owner, proof="0" * 64)
+        self.refused(wrong, 401, "bad_proof")
+        self.refused(self.act("listening", "on", viewer), 403, "not_allowed")
+        self.refused(self.act("listening", "on"), 401, "not_paired")
+        self.assertFalse(self.control.on)
+        self.assertEqual(self.act("listening", "on", owner)[0], 204)
+        self.assertTrue(self.control.on)
+
+    def test_other_sites_cannot_pause(self):
+        owner = self.owner()
+        other = f"http://127.0.0.1:{self.box.port + 1}"  # gets the cookie too
+        for origin in (
+            None, "null", "http://evil.example", "https://" + self.host, other,
+            "http://127.0.0.1", ["http://" + self.host] * 2,
+        ):  # fmt: skip
+            with self.subTest(origin=origin):
+                self.refused(self.pause(owner, Origin=origin), 403, "not_allowed")
+        evil = f"evil.example:{self.box.port}"
+        for headers in ({"Host": evil}, {"Host": evil, "Origin": "http://" + evil}):
+            self.refused(self.pause(owner, **headers), 403, "not_allowed")
+        self.refused(self.ask("GET", "/v1/pause", cookie=owner), 404, "not_found")
+        self.refused(self.ask("DELETE", "/v1/pause", cookie=owner), 404, "not_found")
+
+    def test_a_station_without_controls_says_so(self):
+        owner = self.owner()
+        self.box.door.control = None
+        self.refused(self.pause(owner), 403, "not_allowed")
+        reply = self.ask("GET", "/v1/listening", cookie=owner)
+        self.refused(reply, 403, "not_allowed")
+
+    def test_the_cloud_has_no_way_to_pause(self):
+        shared = [ROOT / "backyard/share.py", ROOT / "web/view/view.js"]
+        shared += [f for f in (ROOT / "cloud/site").glob("*.*") if f.is_file()]
+        shared += (ROOT / "cloud/supabase").rglob("*.ts")
+        shared += (ROOT / "cloud/supabase").rglob("*.sql")
+        self.assertGreater(len(shared), 8)
+        for file in shared:
+            text = file.read_text()
+            for word in ("/v1/pause", "/v1/listening", ".listen(", "PAUSE"):
+                self.assertNotIn(word, text, file.name)
+
+
 class SetupDoorTests(DoorCase):
     """The same door while first setup lasts."""
 

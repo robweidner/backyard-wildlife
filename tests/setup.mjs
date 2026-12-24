@@ -100,7 +100,7 @@ async function openAsScreen(page, box) {
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const title = (page, text) => expect(page.getByRole("heading", { level: 1, name: text, exact: true })).toBeVisible();
 const scan = (page, box) => page.goto(box.home + "#" + box.card);
-const PICTURES = "connect consent place place-found place-confirm model microphone microphone-test microphone-works finish done birds settings wrong-code no-clock no-microphone silent-microphone new-card not-saved both-cards same-name".split(" ");
+const PICTURES = "connect consent place place-found place-confirm model microphone microphone-test microphone-works finish done birds settings wrong-code no-clock no-microphone silent-microphone new-card not-saved both-cards same-name paused-watcher paused-birds".split(" ");
 const shoot = async (page, name) => {
   if (!shots) return;
   await page.screenshot({ path: join(shots, `${String(PICTURES.indexOf(name) + 1).padStart(2, "0")}-${name}.png`), fullPage: true });
@@ -131,6 +131,15 @@ async function keys(page, name) {
   throw Error("The keyboard cannot reach " + name);
 }
 
+/** Pauses from Settings, which must not ask for the card. */
+async function pause(page) {
+  await tap(page, "Pause listening");
+  await expect(page.locator("dialog").getByText("someone needs the code from the box's card")).toBeVisible();
+  await fits(page);
+  await tap(page, "Pause");
+  await expect(page.locator("main").getByText("Listening is paused. The microphone is off.")).toBeVisible();
+  await expect(page.locator("dialog")).toHaveCount(0);
+}
 async function consent(page, press = tap) {
   await title(page, "Before it listens");
   await press(page, "Everyone here agrees");
@@ -293,14 +302,16 @@ later("The box's screen hands setup to one phone", async (box, device) => {
   await birds(phone);
   // The lent code ended with setup: a change now needs the real card.
   await tap(phone, "Settings");
-  await tap(phone, "Pause listening");
+  await pause(phone);
+  await tap(phone, "Turn listening on again");
   await phone.getByRole("textbox", { name: "Card code" }).fill(lent);
   await tap(phone, "Continue");
   await expect(phone.getByText("That card code did not match")).toBeVisible();
-  await tap(phone, "Pause listening");
+  await expect(phone.locator("#box").getByText("Listening is paused")).toBeVisible();
+  await tap(phone, "Turn listening on again");
   await phone.getByRole("textbox", { name: "Card code" }).fill(box.card);
   await tap(phone, "Continue");
-  await expect(phone.getByText("Listening is paused")).toBeVisible();
+  await expect(phone.getByText("Listening is on.")).toBeVisible();
 });
 
 later("A touchscreen on the box brings its own keyboard", async (box, device) => {
@@ -497,10 +508,9 @@ later("An owner can pause, change setup, replace the card and erase the box", as
     await tap(page, "Continue");
   };
   await openSettings();
-  await tap(page, "Pause listening");
-  await card(box.card);
-  await expect(page.getByText("Listening is paused")).toBeVisible();
+  await pause(page);
   await tap(page, "Turn listening on again");
+  await card(box.card);
   await expect(page.getByText("Listening is on.")).toBeVisible();
 
   await tap(page, "Change setup");
@@ -545,6 +555,55 @@ later("An owner can pause, change setup, replace the card and erase the box", as
   }
 });
 
+later("A phone that can only watch pauses the box, and needs the card to start it", async (box, device) => {
+  const page = await device();
+  await scan(page, box);
+  await tap(page, "Connect");
+  await answers(page);
+  await tap(page, "Finish and watch on phones");
+  await birds(page);
+  await tap(page, "Settings");
+  await tap(page, "Add a screen");
+  await page.getByRole("textbox", { name: "Card code" }).fill(box.card);
+  await tap(page, "Continue");
+  const code = (await page.locator("dialog .big").textContent()).replace(/\s/g, "");
+  await tap(page, "Done");
+  await tap(page, "Back to the birds");
+
+  const watcher = await device();
+  await watcher.goto(box.home + "#" + code);
+  await watcher.getByLabel("A name for this device").fill("Hall tablet");
+  await tap(watcher, "Connect");
+  await birds(watcher);
+  await expect(watcher.locator("#paused")).toBeHidden();
+  await tap(watcher, "Settings");
+  await expect(watcher.getByText("it can pause listening")).toBeVisible();
+  const before = watcher.sent.length;
+  await tap(watcher, "Pause listening");
+  await tap(watcher, "Cancel");
+  assert(!watcher.sent.slice(before).some((line) => line.includes("/v1/pause")));
+  await pause(watcher);
+  assert(existsSync(join(box.state, "PAUSE")));
+  await fits(watcher);
+  await shoot(watcher, "paused-watcher");
+  await expect(button(watcher, "Turn listening on again")).toHaveCount(0);
+  assert(!watcher.sent.some((line) => line.includes("/v1/owner")));
+  // Both phones say it above the birds, and it goes when listening starts again.
+  await tap(watcher, "Back to the birds");
+  for (const one of [watcher, page]) await expect(one.locator("#paused")).toHaveText(/To start it again you need the code/, { timeout: 12000 });
+  await fits(watcher);
+  await shoot(watcher, "paused-birds");
+  await tap(page, "Settings");
+  await expect(page.locator("#paused")).toBeHidden();
+  await tap(page, "Turn listening on again");
+  if (await page.locator("dialog").count()) {
+    await page.getByRole("textbox", { name: "Card code" }).fill(box.card);
+    await tap(page, "Continue");
+  }
+  await expect(page.getByText("Listening is on.")).toBeVisible();
+  await expect(watcher.locator("#paused")).toBeHidden({ timeout: 12000 });
+});
+
 later("A full memory card is said, and nothing is lost by it", async (box, device) => {
   const page = await device();
   await scan(page, box);
@@ -555,10 +614,7 @@ later("A full memory card is said, and nothing is lost by it", async (box, devic
   await tap(page, "Settings");
   await title(page, "Settings");
   await box.say("full");
-  await tap(page, "Pause listening");
-  await page.getByRole("textbox", { name: "Card code" }).fill(box.card);
-  await tap(page, "Continue");
-  await expect(page.getByText("Listening is paused")).toBeVisible();
+  await pause(page);
   await expect(page.getByText("the box could not save it")).toBeVisible();
   assert(!existsSync(join(box.state, "PAUSE")));
   await fits(page);
@@ -566,6 +622,8 @@ later("A full memory card is said, and nothing is lost by it", async (box, devic
   // An erase that could not start: the page shows both ways on.
   await tap(page, "Erase this box");
   await tap(page, "Erase everything");
+  await page.getByRole("textbox", { name: "Card code" }).fill(box.card);
+  await tap(page, "Continue");
   await title(page, "Keep both cards for now");
   await expect(page.locator(".big")).toHaveText(/^\w{4}(-\w{4}){3}$/);
   assert.notEqual((await page.locator(".big").textContent()).trim(), box.card);

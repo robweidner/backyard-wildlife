@@ -37,7 +37,7 @@ Two things are needed: being on the home network, and the code from the card.
 
 - The box answers only private network addresses, and only pages it served itself.
 - The real box never receives the code. Its page uses the code to sign each answer, and each signature works once. This does not help when the page itself is false, as below.
-- A connected device alone can only watch. Each change needs the code again.
+- A connected device alone can watch, play sounds if you turned them on, and pause listening. Starting again after a pause needs the code, and so does every other change.
 - Setup closes when it is finished. The box then refuses every setup request until an owner opens it again with the card.
 
 What other people could do:
@@ -47,7 +47,9 @@ What other people could do:
 | A neighbor outside the Wi-Fi | Nothing |
 | Anyone on the Wi-Fi, such as a guest or a hacked device | **Get the card code.** They can answer when a phone asks for the box's name, and show a false page. The code is in the address that the card opens, so the false page can read it as soon as someone scans the card or types the code. Then they can do everything the owner can. They can also see that a box is there and whether it was set up, and keep its page busy, which does not stop listening. |
 | A guest who also saw the card or the box's screen during setup | Everything the owner can. Remove their device and make a new card code. |
-| Someone on the Wi-Fi who can intercept traffic | Read what a phone reads, because the box does not encrypt it. During setup this includes the rounded place. They could change the page itself on its way to a phone, and so learn the code. |
+| Someone with a connected device | Watch, and pause listening. They cannot start it again or change anything else without the code. An owner can remove their device in **Settings**. |
+| Someone watching through the sharing service | Nothing on the box. They cannot pause it. |
+| Someone on the Wi-Fi who can intercept traffic | Read what a phone reads, because the box does not encrypt it. They could also copy a phone's access and pause listening with it, until you remove that phone. During setup this includes the rounded place. They could change the page itself on its way to a phone, and so learn the code. |
 
 The box looks for other devices that answer to its name, and warns during setup and in **Settings**. The warning cannot catch every case: a false answer can go to one phone only, and the box does not see that. It can also come too late.
 
