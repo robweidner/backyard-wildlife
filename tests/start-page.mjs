@@ -14,6 +14,7 @@ const destinations = [
   repo + "/issues/21",
   release + "/README.md#listen-on-a-pi",
   release + "/README.md#privacy-and-storage",
+  release + "/README.md#credits-and-terms",
   release + "/web/guide/Credits.txt",
   "https://www.raspberrypi.com/documentation/computers/getting-started.html",
   "https://github.com/birdnet-team/BirdNET-Analyzer#license",
@@ -73,15 +74,20 @@ export async function checkStartPage(browser) {
   assert.ok(await page.locator("figure img").evaluate(
     (img) => img.closest("a")?.href === img.src && img.naturalWidth >= 1200,
   ));
-  const parts = await page.locator("#parts li").all();
-  assert.equal(parts.length, 6);
-  for (const part of parts) {
-    assert.ok((await part.locator("h3").innerText()).trim());
-    assert.equal(await part.locator(".status").innerText(), "Should work");
-    const details = await part.locator("p").allInnerTexts();
-    assert.equal(details.length, 2);
+  const expectedParts = await page.evaluate(() => parts);
+  const rows = await page.locator("#parts li").all();
+  assert.equal(expectedParts.length, 6);
+  assert.equal(rows.length, expectedParts.length);
+  for (const [index, row] of rows.entries()) {
+    const expected = expectedParts[index];
+    const name = await row.locator("h3").innerText();
+    assert.ok(name.trim());
+    assert.equal(name, expected.name);
+    assert.equal(await row.locator(".status").innerText(), "Should work");
+    const details = await row.locator("p").allInnerTexts();
+    assert.deepEqual(details, [expected.purpose, expected.alternative]);
     assert.ok(details.every((text) => text.trim()));
-    const date = part.locator("time");
+    const date = row.locator("time");
     const checked = await date.getAttribute("datetime");
     assert.match(checked, /^\d{4}-\d\d-\d\d$/);
     assert.equal(await date.innerText(), checked);
