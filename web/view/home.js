@@ -250,7 +250,11 @@ function watchBirds() {
     feed: async () => {
       const feed = await json("GET", "/v1/feed");
       // A late answer must not say this over another page.
-      if (view && view === mine) sayPaused(feed.station?.state === "paused");
+      if (view && view === mine) {
+        const yes = feed.station?.state === "paused";
+        sayPaused(yes);
+        paused.hidden = !yes;
+      }
       return feed;
     },
     clip: async (id) => (await call("GET", "/v1/clips/" + id)).arrayBuffer(),
@@ -260,10 +264,14 @@ function watchBirds() {
   menu.hidden = false;
 }
 
-function sayPaused(yes) {
-  const words = yes ? PAUSED : "";
-  if (paused.textContent !== words) paused.textContent = words;
-  paused.hidden = !yes;
+/** Above the birds. Who paused it is asked once for each pause. */
+async function sayPaused(yes) {
+  if (yes && paused.hidden) {
+    paused.textContent = PAUSED;
+    const shown = view;
+    const { paused_by: by } = await json("GET", "/v1/listening").catch(() => ({}));
+    if (view === shown && !paused.hidden) paused.textContent = pausedWords(by);
+  }
 }
 
 /** Asks for the card if needed, then does one action. */
@@ -348,7 +356,7 @@ function showSettings(now, name, message = "") {
       el("h1", {}, "Settings"),
       el("p", {}, `This device can watch and play sounds${box ? ", and it can pause listening" : ""}. Connect it with the card to change anything else.`),
       box?.unsaved ? el("p", { class: "why" }, UNSAVED) : null,
-      box ? el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : PAUSED) : null,
+      box ? el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : pausedWords(box.paused_by)) : null,
       box?.listening ? el("div", { class: "row" }, pause) : null,
       error,
       el("div", { class: "row" }, back, el("button", { type: "button", onclick: () => claim(false) }, "I have the card"), leave),
@@ -451,6 +459,7 @@ const TROUBLE = {
   listening: "Listening keeps stopping. Unplug the box, wait ten seconds, and plug it in again. If that does not help, choose Change setup.",
 };
 const PAUSED = "Listening is paused. The microphone is off. To start it again you need the code from the box's card.";
+const pausedWords = (by) => (by ? `${PAUSED} Paused by: ${by}.` : PAUSED);
 const UNSAVED = "This works now, but the box could not save it. It keeps trying. If the box restarts before then, it goes back to how it was.";
 /** Things only a box that runs by itself can do. */
 function boxSection(box, { act, set, again, pause }) {
@@ -491,7 +500,7 @@ function boxSection(box, { act, set, again, pause }) {
     box.claimed ? el("p", { class: "why", role: "alert" }, CLAIMED) : null,
     box.unsaved ? el("p", { class: "why" }, UNSAVED) : null,
     box.problem ? el("p", { class: "why" }, TROUBLE[box.problem] ?? TROUBLE.listening) : null,
-    el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : PAUSED),
+    el("p", { class: box.listening ? "" : "why" }, box.listening ? "Listening is on." : pausedWords(box.paused_by)),
     box.listening ? pause : act("Turn listening on again", set("listening", "on")),
     el("div", { class: "row" }, redo, own || location.hostname === "127.0.0.1" ? phonesOn : null, phonesOff),
   );

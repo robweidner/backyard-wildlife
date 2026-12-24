@@ -122,7 +122,7 @@ Test values:
 | Argument | `Kitchen tablet` |
 | Proof | `f248a70f55610fd64e1726dd08bffba23fb149815f65b5140428abea9fc157d2` |
 
-**A new card.** `new-card` and `erase` replace the code without sending it. Both sides work out the next one: `HMAC-SHA256(key = old code, message = "yc-card-1", newline, the nonce of that request)`. The first 80 bits, five at a time from the top, are the 16 characters. For the card code and nonce above, the next code is `GJPJXNHRTASZE08Q`. Someone who knows the old code and recorded the request can work it out too, so a code that a stranger on the same Wi-Fi may know is better replaced with `erase` and a freshly made card.
+**A new card.** `new-card` and `erase` replace the code without sending it. Both sides work out the next one: `HMAC-SHA256(key = old code, message = "yc-card-1", newline, the nonce of that request)`. The first 80 bits, five at a time from the top, are the 16 characters. For the card code and nonce above, the next code is `GJPJXNHRTASZE08Q`. Someone who knows the old code and recorded the request can work it out too, so a code that a stranger on the same Wi-Fi may know is not safe to replace this way, and `erase` does not help either. A fresh code must be made at the station itself.
 
 Browsers do not offer their built-in crypto functions on plain HTTP pages, so the page needs its own SHA-256 and HMAC, tested against published values.
 
@@ -162,7 +162,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `GET /v1/feed` | Any pass | The feed |
 | `GET /v1/clips/{id}` | Any pass, and home clips on | One clip |
 | `DELETE /v1/pass` | Any pass | Forgets this device |
-| `GET /v1/listening` | Any pass | `{"v":1,"listening":true,"unsaved":false}` |
+| `GET /v1/listening` | Any pass | `{"v":1,"listening":false,"paused_by":"Kitchen tablet","unsaved":false}` |
 | `POST /v1/pause` | Any pass, and no body | Pauses listening |
 | `GET /v1/settings` | Owner pass | Current choices, paired devices and sharing state |
 | `POST /v1/owner` | Proof, and an owner pass except for `pair-owner` | Result of the action |
@@ -205,10 +205,11 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `erase` | empty | Deletes the birds, the settings and every pass, and replaces the card code. Refused with `not_allowed` while sharing is on or the station still holds a key, because it could not ask the cloud for a deletion afterwards. |
 | `setup-…` | See [first setup](#first-setup) | One answer. Refused with `not_allowed` when setup is over. |
 
-`home-viewing`, `listening`, `setup-again`, `erase` and the two requests about listening work only on a station that runs as a service. Others answer `not_allowed`. Its settings then also have `box`: `listening`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
+`home-viewing`, `listening`, `setup-again`, `erase` and the two requests about listening work only on a station that runs as a service. Others answer `not_allowed`. Its settings then also have `box`: `listening`, `paused_by`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
 
-- `claimed` is true once another device answered for the station's `.local` name with an address that the station never had. The page must warn the owner.
-- `unsaved` is true while listening is paused or home viewing is off, but the station could not save that yet. The station must stop first and save second, and must keep trying. The reply to `listening` and `home-viewing` is then `{"v":1,"unsaved":true}` instead of 204.
+- `paused_by` is the label of the device that paused listening, or `null`. The first pause keeps its label. Every paired device can read it.
+- `claimed` is true once another device answered for the station's `.local` name with an address that the station never had, over IPv4 or IPv6. It ends one hour after the last such answer. The page must warn the owner.
+- `unsaved` is true while listening is paused or home viewing is off, but the station could not save that yet. The station must stop first and save second, and must keep trying. A slow save must not delay the stop. The reply to `listening` and `home-viewing` is then `{"v":1,"unsaved":true}` instead of 204.
 - `POST /v1/pause` is the only change that needs no proof, because it can only turn the microphone off. Owners and viewers may use it, also during first setup. It answers like `listening`, and the rules for `Host` and `Origin` hold. A pause has no end of its own. Pausing a paused station changes nothing, so a second pause can neither shorten nor replace the first.
 - The cloud has no request that pauses or resumes a station, and a station must not take one from a cloud reply.
 - `erase` first saves the wish together with the new card code. After a 503 or no reply to `erase` or `new-card`, the page must show the new code and say that either code may be the valid one.
@@ -255,12 +256,13 @@ Until setup is finished, a station that runs as a service answers the feed with 
 
 - Setup uses the same pairing, passes and proofs as everything else. There is no second way in, no default password and no open network.
 - `GET /v1/setup` is the only reply that contains the place, rounded to 0.1 degrees. It ends with setup. The feed and the settings never contain it.
-- Its reply also has `claimed`, as above, and `agreed`, which is true if an earlier consent is saved.
+- Its reply also has `claimed`, as above, and `agreed`, which is true if the household agreed before, to this text or an earlier one.
+- An agreement counts only for the exact version it was given for. A station with a new text does not listen until the household was asked again. Setup then opens to the network as at first, and the other answers are kept.
 - Each answer is saved at once. Setup goes on at the same step after a closed page or a power cut.
 
 | Action | Argument | Effect |
 | --- | --- | --- |
-| `setup-consent` | The version of the text shown | Turns off sharing, clips, sound on phones, weather and bats, then records that the household agrees, and when. If something cannot be turned off, nothing is recorded and the reply is 503. Must come first. Refused with `clock` while the station does not know the time. |
+| `setup-consent` | The version of the text shown | Turns off sharing, clips, sound on phones, weather and bats, then records that the household agrees, to which version, and when. An earlier agreement is removed first. If something cannot be turned off, nothing is recorded, the earlier agreement stays removed and the reply is 503. Must come first. Refused with `clock` while the station does not know the time. |
 | `setup-place` | Latitude, comma, longitude | Saves both, rounded to 0.1 degrees, and asks for the time zone again |
 | `setup-zone` | A time zone name | Confirms the time zone |
 | `setup-model` | The version of the terms shown | Records agreement and downloads the bird model |

@@ -8,6 +8,7 @@ import csv
 import fcntl
 import hashlib
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -89,6 +90,8 @@ SPLIT_FROM = {
     "Xenodacnis petersi": "Xenodacnis parina",
 }
 
+BUSY = 30  # seconds to wait for another program's download
+
 
 def verify(name, path=None):
     path = path or DATA / name
@@ -104,23 +107,39 @@ def verify(name, path=None):
 
 
 @contextmanager
-def _alone():
-    """One download at a time, also between two programs. The next one waits."""
+def _alone(limit=None):
+    """One download at a time, also between two programs. The next one waits, at
+    most this many seconds. Then it ends with BlockingIOError."""
+    end = limit and time.monotonic() + limit
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = os.open(DATA, os.O_RDONLY)
     try:
-        fcntl.flock(folder, fcntl.LOCK_EX)
+        while end:
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.2)
+        else:
+            fcntl.flock(folder, fcntl.LOCK_EX)
         yield
     finally:
         os.close(folder)
 
 
-@_alone()
 def fetch(progress=None):
     """Download what is missing and check everything.
 
-    progress(done, checking) receives the bytes that are here so far.
+    progress(done, checking) receives the bytes that are here so far. Someone is
+    watching then, so it does not wait long for another program.
     """
+    with _alone(BUSY if progress else None):
+        _fetch(progress)
+
+
+def _fetch(progress):
     for left in DATA.glob("part-*"):  # from a download that lost power
         left.unlink()
     done = 0

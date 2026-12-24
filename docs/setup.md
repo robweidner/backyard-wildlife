@@ -19,7 +19,7 @@ A box with a screen shows the same steps there. **Use a phone instead** shows a 
 
 **Set the box up only when you trust everyone on the Wi-Fi.** Another device there can pretend to be the box and get the card code. The next part says how.
 
-Watching on phones is a question in the last step. Sound on phones and sharing outside the home are not part of setup. Both are off, and both are in **Settings** afterwards.
+Watching on phones is a question in the last step. Sound on phones and sharing outside the home are not part of setup. Both are off after a first setup, and both are in **Settings** afterwards. If you go back to setup later, they stay as they are until you agree to listening again. That turns them off.
 
 ## The card
 
@@ -51,16 +51,20 @@ What other people could do:
 | Someone watching through the sharing service | Nothing on the box. They cannot pause it. |
 | Someone on the Wi-Fi who can intercept traffic | Read what a phone reads, because the box does not encrypt it. They could also copy a phone's access and pause listening with it, until you remove that phone. During setup this includes the rounded place. They could change the page itself on its way to a phone, and so learn the code. |
 
-The box looks for other devices that answer to its name, and warns during setup and in **Settings**. The warning cannot catch every case: a false answer can go to one phone only, and the box does not see that. It can also come too late.
+The box looks for other devices that answer to its name, and warns during setup and in **Settings**. It stays for an hour after the last false answer. A guest could also set it off on purpose, as a nuisance. The warning cannot catch every case: a false answer can go to one phone only, and the box does not see that. It can also come too late.
 
-If you saw the warning, or a guest was on the Wi-Fi during setup: remove devices you do not know and make a new card code in **Settings**, at a time when you trust everyone on the Wi-Fi.
+**If you saw the warning, or do not trust someone who was on the Wi-Fi when you used the card:**
+
+1. Do not use the card again yet. Find the other device and take it off the Wi-Fi, for example by changing the Wi-Fi password.
+2. Make a fresh card at the box itself: delete `card.code` in the station's folder, `~/.local/state/backyard-wildlife`, and restart the box. Then print the new card there with `python -m backyard --card card.html`. **Make a new card code** and **Erase this box** in Settings are not enough. They work the new code out from the old one, so someone who has the old one and saw that request can do the same.
+3. Connect with the new card and remove devices you do not know in **Settings**.
 
 ## When something is damaged or full
 
 - **The settings cannot be read.** The microphone stays off and the box asks for everything again, also for the household's agreement. **It can then be reached from the Wi-Fi again, even if you had chosen no phones**, because setup needs that. The card code is still needed.
-- **The box asks for agreement again.** Sharing, sound clips, sound on phones, weather and bats are turned off first. If one of them cannot be turned off, the box does not listen. What was shared before stays online until you delete it.
+- **The box asks for agreement again.** It also does this after an update with a new consent text, because an agreement counts only for the text that was shown. It does not listen until then. Setup is open to the Wi-Fi for that time, even if you had chosen no phones. When you agree, sharing, sound clips, sound on phones, weather and bats are turned off first. If agreeing fails halfway, the earlier agreement no longer counts either. If one of them cannot be turned off, the box does not listen. What was shared before stays online until you delete it.
 - **The list of connected devices is damaged.** Every device has to connect again with the card.
-- **The card code is damaged.** Nobody can connect, and an attached screen says so during setup. Delete `card.code` in the station's folder and restart the box. It then makes a new card.
+- **The card code is damaged.** Nobody can connect, and an attached screen says so. If setup was finished, the box still listens, and unplugging it is the only way to stop it. On the screen, **No settings: why?** explains this. Delete `card.code` in the station's folder and restart the box. It then makes a new card.
 - **The memory card is full or takes no changes.** Pausing and turning off phones work at once. Settings say when the box could not save that. It keeps trying, but after a restart before then the box is as it was before.
 - **Making a new card or erasing fails halfway.** The page shows the new code and says to keep both cards. Try the new one first.
 

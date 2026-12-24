@@ -14,7 +14,7 @@ from argparse import Namespace
 
 from . import home, settings
 from .discovery import announce
-from .passes import Damaged, Passes, Refusal
+from .passes import Damaged, Passes, Refusal, label
 from .server import WEB, Display
 from .setup import Download, Setup
 from .sightings import Sightings, read_private, write_private
@@ -43,6 +43,14 @@ STEADY = 600  # a run this long starts the count again
 LOOK = 2
 SAVE = 10  # seconds between tries to save something the card refused
 AGAIN = 10  # seconds between tries to start at all
+NO_SETTINGS = (
+    "Settings cannot be opened, so nobody can pause or change the box. It keeps "
+    "listening. Unplug it to stop it."
+)
+MEND = (
+    " The file with the card code is damaged. Delete card.code in the station's folder "
+    "and restart the box. It then makes a new card."
+)
 UNSAVED = " The box could not save this yet. If it restarts now, it listens again."
 STUCK = (
     "It tries again by itself. If this message stays, unplug the box, wait ten "
@@ -83,18 +91,20 @@ class Station:
         self._shown = self._sign = self._ear = self._fault = None
         self._model = Download(hardware)
         # What already holds in memory while the card does not have it: name to action.
-        self._unsaved, self._wanted = {}, {}
+        self._unsaved, self._wanted, self._pauser = {}, {}, None
         self._saving = threading.RLock()
+        self._pausing, self._count = 0, threading.Lock()  # pauses on their way
 
     # Things that must stop at once, also when the memory card takes no changes.
 
     def paused(self):
-        return "pause" in self._unsaved or self.pause.exists()
+        return bool(self._pausing or "pause" in self._unsaved or self.pause.exists())
 
     def _hold(self, name, save):
         with self._saving:
             self._unsaved[name] = save
             self._save_again()
+            return name not in self._unsaved
 
     def _save_again(self):
         with self._saving:
@@ -143,6 +153,8 @@ class Station:
         def move():
             if wide or not self._setup:  # a phone may have started setup again
                 self._try("The home page", self._open, wide)
+                if not (self._door or self._end.is_set()):
+                    self._turn()  # so that the screen says it
 
         timer = threading.Timer(1, move)
         timer.daemon = True
@@ -188,6 +200,7 @@ class Station:
     def status(self):
         return {
             "listening": not self.paused(),
+            "paused_by": self._paused_by(),
             "unsaved": bool(self._told("pause", "home")),
             "claimed": self.claimed,
             "problem": self.problem,
@@ -209,22 +222,46 @@ class Station:
 
     def hearing(self):
         """What a device that can only watch may know about the microphone."""
-        with self._saving:
-            unsaved = bool(self._told("pause"))
-            return {"listening": not self.paused(), "unsaved": unsaved}
+        return {
+            "listening": not self.paused(),
+            "paused_by": self._paused_by(),
+            "unsaved": bool(self._told("pause")),
+        }
 
-    def listen(self, on):
+    def _paused_by(self):
+        """The label of the device that paused it, if one did."""
+        if not self.paused():
+            return None
+        if "pause" in self._unsaved:
+            return self._pauser
+        try:
+            return label(json.loads(read_private(self.pause, 400))["by"])
+        except (OSError, ValueError, KeyError, TypeError, Refusal):
+            return None  # paused from a terminal, or just now
+
+    def listen(self, on, by=None):
         """Pause, or go on. A pause has no end of its own, and pausing again leaves
         the first one as it is."""
-        with self._saving:
-            if on:
+        if on:
+            with self._saving:
                 if self.pause.exists():
                     self.pause.unlink()
                 self._unsaved.pop("pause", None)
                 self._retry.set()
-            elif not self.pause.exists():
-                self._hold("pause", lambda: write_private(self.pause, b""))
-            return self._told("pause")
+                return self._told("pause")
+        # The microphone stops here, before anything that can take time.
+        with self._count:
+            self._pausing += 1
+        try:
+            with self._saving:
+                if not (self.pause.exists() or "pause" in self._unsaved):
+                    self._pauser = by
+                    data = json.dumps({"by": by}).encode() if by else b""
+                    self._hold("pause", lambda: write_private(self.pause, data))
+                return self._told("pause")
+        finally:
+            with self._count:
+                self._pausing -= 1
 
     def again(self):
         self._keep(ready=False)
@@ -328,6 +365,12 @@ class Station:
         if self._sign is None:
             self._sign = socket.create_server(("127.0.0.1", 0))
         port = self._sign.getsockname()[1]
+        self._sign.setblocking(False)
+        try:
+            while True:  # or they fill up, and the screen finds nothing here
+                self._sign.accept()[0].close()
+        except OSError:
+            pass
         self._show(title="The box cannot start", text=text, sign=port)
         self._change.wait(AGAIN)
 
@@ -351,6 +394,7 @@ class Station:
             paused=self.paused,
             turn_off=self._turn_off,
             leave=lambda: self._passes().end_setup(False),
+            hold=self._hold,
         )
         try:
             with self._gate:
@@ -364,9 +408,10 @@ class Station:
                 self._try("Ending setup", self._passes().end_setup, home)
         finally:
             setup.close()
-            self._setup = None
-            if self._door:
-                self._door.door.setup = None
+            with self._gate:  # the door may be moving
+                self._setup = None
+                if self._door:
+                    self._door.door.setup = None
 
     def _passes(self):
         with self._gate:  # the door may move and then reads them again
@@ -446,7 +491,10 @@ class Station:
                     self._later(saved.get("home", False))
                 else:
                     self._try("The home page", self._open, saved.get("home", False))
-                display.config["settings"] = f"http://127.0.0.1:{self.port}/"
+                if self._door:
+                    display.config["settings"] = f"http://127.0.0.1:{self.port}/"
+                else:
+                    display.config["trouble"] = self._why_no_settings()
                 self._keep_listening(listener, saved, display.url)
             finally:
                 display.shutdown()
@@ -455,6 +503,15 @@ class Station:
                 self._share = self._birds = self._ear = self._fault = None
                 if self._door:
                     self._door.door.attach(None)
+
+    def _why_no_settings(self):
+        try:
+            Passes(self.folder)
+        except Damaged:
+            return NO_SETTINGS + MEND
+        except (OSError, ValueError):
+            pass
+        return NO_SETTINGS
 
     def _keep_listening(self, listener, saved, url):
         failures = 0

@@ -5,8 +5,9 @@ answers for its host name, but the name on the printed card belongs to one stati
 and must work without changing the system. It runs only while the home door is open.
 
 Any device on the network can claim the name too, and a phone may believe it. The
-station asks for its own name now and then and remembers another answer, so it can
-warn. It cannot see an answer that was sent to one phone only.
+station asks for its own name now and then and remembers another answer for an hour, so it
+can warn. It listens for such answers over IPv6 too, though it never answers there.
+It cannot see an answer that was sent to one phone only.
 """
 
 import ipaddress
@@ -18,11 +19,12 @@ import time
 
 from .home import NETWORKS, address
 
-GROUP, PORT = "224.0.0.251", 5353
+GROUP, GROUP6, PORT = "224.0.0.251", "ff02::fb", 5353
 A, AAAA, NSEC, ANY, IN = 1, 28, 47, 255, 1
 FLUSH = 0x8000  # this station is the only one with the name
 LIFE = 120
 ASK = 60  # seconds between questions for its own name
+KEPT = 3600  # seconds that a warning stays after the last false answer
 
 
 def _name(name):
@@ -112,7 +114,7 @@ class Name:
     def __init__(self, name):
         self._name, self._joined = name, set()
         self._own = set()  # every address this station has had
-        self.claimed = False  # another device answered for the name
+        self._seen = None  # when another device last answered for the name
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # The system's own service listens on the same port.
@@ -123,9 +125,62 @@ class Name:
         except OSError:
             self._socket.close()
             raise
+        self._six, self._links = self._listen_six(), {}
         self._open = True
+        self._join()  # first, so that its own address is no surprise
+        if self._six:
+            threading.Thread(target=self._run_six, daemon=True, name="name6").start()
         self._thread = threading.Thread(target=self._run, daemon=True, name="name")
         self._thread.start()
+
+    @property
+    def claimed(self):
+        """Whether another device answers for the name, or did in the last hour."""
+        return self._seen is not None and time.monotonic() - self._seen < KEPT
+
+    @staticmethod
+    def _listen_six():
+        """A phone may believe an answer over IPv6, so look there as well."""
+        six = None
+        try:
+            six = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            six.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            six.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            six.bind(("::", PORT))
+            six.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+            six.settimeout(0.5)
+        except OSError:  # a network without IPv6
+            if six:
+                six.close()
+            return None
+        return six
+
+    def _join_six(self):
+        links = {number for number, name in socket.if_nameindex() if name != "lo"}
+        for number in links - {*self._links}:
+            group = socket.inet_pton(socket.AF_INET6, GROUP6)
+            try:
+                self._six.setsockopt(
+                    socket.IPPROTO_IPV6,
+                    socket.IPV6_JOIN_GROUP,
+                    group + struct.pack("@I", number),
+                )
+            except OSError:
+                continue  # not up yet
+            self._links[number] = True
+        self._links = {number: True for number in self._links if number in links}
+
+    def _run_six(self):
+        while self._open:
+            try:
+                packet, sender = self._six.recvfrom(9000)
+                near = ipaddress.ip_address(sender[0].partition("%")[0])
+            except TimeoutError:
+                continue
+            except (OSError, ValueError):
+                return
+            if near.is_link_local:
+                self._look(packet)
 
     def _join(self):
         """The network may come up, or change, long after the station starts."""
@@ -148,19 +203,27 @@ class Name:
             self._socket.sendto(question, (GROUP, PORT))
         except OSError:
             pass  # no network yet
+        for number in list(self._links):
+            try:
+                self._six.sendto(question, (GROUP6, PORT, 0, number))
+            except OSError:
+                pass
 
     def _look(self, packet):
         """A router may repeat this station's own answers, so compare addresses."""
         found = claims(packet, self._name)
-        if not self.claimed and any(one not in self._own for one in found):
-            self.claimed = True
-            print("Another device answers to this station's name", file=sys.stderr)
+        if any(one not in self._own for one in found):
+            if not self.claimed:
+                print("Another device answers to this station's name", file=sys.stderr)
+            self._seen = time.monotonic()
 
     def _run(self):
         look = ask = 0
         while self._open:
             if time.monotonic() >= look:
                 self._join()
+                if self._six:
+                    self._join_six()
                 look = time.monotonic() + 5
             if time.monotonic() >= ask:
                 self._ask()
@@ -191,6 +254,8 @@ class Name:
         self._open = False
         self._thread.join(2)
         self._socket.close()
+        if self._six:
+            self._six.close()
 
 
 def announce(name):

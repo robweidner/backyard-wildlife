@@ -52,6 +52,10 @@ class ScreenTests(unittest.TestCase):
     def test_it_opens_the_station_and_tells_no_other_program(self):
         self.show(url=self.home + "#" + SECRET)
         self.s.step()
+        end = time.monotonic() + 5  # a new process first has the name of its parent
+        file = Path(f"/proc/{self.s.browser.pid}/cmdline")
+        while b"--kiosk" not in file.read_bytes() and time.monotonic() < end:
+            time.sleep(0.01)
         self.assertIn(f'url={self.home}#{SECRET}"', self.page())
         self.assertEqual((self.root / screen.PAGE).stat().st_mode & 0o777, 0o600)
         line = Path(f"/proc/{self.s.browser.pid}/cmdline").read_bytes().decode()

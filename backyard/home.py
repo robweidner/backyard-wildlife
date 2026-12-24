@@ -343,6 +343,11 @@ class Handler(BaseHTTPRequestHandler):
             self.renewed = (token, LIFE)
         return device
 
+    def holder(self):
+        if device := self.server.passes.holder(self.token()):
+            return device
+        raise Refusal(401, "not_paired")
+
     def control(self):
         if self.server.control is None:
             raise Refusal(403, "not_allowed")
@@ -435,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
                 server.pause(device["device"])
             return self.respond(200, clip, "audio/wav")
         if self.path == "/v1/listening":
-            self.device()
+            self.holder()
             return self.reply(self.control().hearing())
         if self.path == "/v1/settings":
             self.device("owner")
@@ -509,8 +514,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/pause":
             # The one change without a proof. It can only turn the microphone off.
             self.no_body()
-            self.device()
-            result = self.control().listen(False)
+            by = self.holder()["label"]
+            result = self.control().listen(False, by)
             return self.reply(result) if result else self.respond(204)
         if self.path == "/v1/owner":
             return self.owner()
@@ -547,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
         if action.startswith("setup-") and action != "setup-again":
             result = self.set_up(action, arg)
         elif action in ("new-card", *CONTROLS):
-            result = self.steer(action, arg, ask["nonce"])
+            result = self.steer(action, arg, ask["nonce"], device["label"])
         else:
             result = self.change(action, arg, device)
         if result is None:
@@ -564,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(403, "not_allowed")
         return {"code": self.server.passes.lend(), "address": self.server.address}
 
-    def steer(self, action, arg, nonce):
+    def steer(self, action, arg, nonce, by):
         """Changes to the station itself and to its card."""
         control, passes = self.server.control, self.server.passes
         fits = ("on", "off") if action in ("home-viewing", "listening") else ("",)
@@ -585,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "setup-again":
             return control.again()
         if action == "listening":
-            return control.listen(arg == "on")
+            return control.listen(arg == "on", by)
         return control.viewing(arg == "on")
 
     def change(self, action, arg, device):

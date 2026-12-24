@@ -21,7 +21,7 @@ FULL = {
     "longitude": -75.0,
     "zone": "America/New_York",
     "device": "plughw:CARD=Device,DEV=0",
-    "consent": {"at": 1782475200, "text": "test-1"},
+    "consent": {"at": 1782475200, "text": settings.CONSENT},
 }
 TYPED = "--device hw:CARD=Typed,DEV=0 --latitude 10 --longitude 20".split()
 

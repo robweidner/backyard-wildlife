@@ -5,7 +5,7 @@ import { hex, hmac } from "./sha256.js";
 
 export const SCREEN = "The box's own screen"; // its label while setup lasts
 export const CLAIMED =
-  "Warning: another device on your Wi-Fi also answers to this box's name. It may be trying to get your card code. Do not scan the card or type its code until you know what that device is. If you already did, make a new card code in Settings.";
+  "Warning: another device on your Wi-Fi also answers to this box's name. It may be trying to get your card code. Do not scan the card or type its code until you have found that device and taken it off the Wi-Fi. If you already used the card, a new code from Settings is not enough, because that device could work it out. Make a fresh card at the box itself, as the setup guide says. Then remove devices you do not know.";
 const STEPS = ["consent", "place", "model", "microphone", "finish"];
 const LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -35,6 +35,7 @@ export function cardPicture(code, address, qr) {
 const MODEL = {
   space: "The memory card is too full for the bird model. It needs about 600 MB of free space.",
   offline: "The download stopped. Check that the box's Wi-Fi has internet.",
+  busy: "Another program on the box is already getting the bird model. Wait a few minutes, then try again.",
   damaged: "The downloaded files did not pass their check, so they were not used.",
 };
 const listOf = (...lines) => el("ul", { class: "points" }, ...lines.map((line) => el("li", {}, line)));
@@ -144,8 +145,8 @@ export function setUp(tools, own) {
           el("h2", {}, "Does everyone at home agree?"),
           el("p", {}, "Ask the people who live here first. Tell visitors and people who work here too. Point the microphone at the yard, away from places where people talk, and away from the neighbors."),
           el("p", {}, "Do not use the box to listen to people."),
-          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings on a connected phone or on the box's own screen. The box's screen must first be connected with the code from your card. Starting again after a pause always needs that code."),
-          state.agreed || state.damaged ? el("p", { class: "why" }, "Agreeing here again turns off sharing outside your home and sound on phones. You can turn them on again later in Settings.") : null,
+          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings on a connected phone at home or on the box's own screen. The box's screen must first be connected with the code from your card. Starting again after a pause needs that code."),
+          state.agreed || state.damaged ? el("p", { class: "why" }, "Agreeing here again turns off sharing outside your home, sound on phones, sound clips, weather and bats.") : null,
           clock,
           act("Everyone here agrees", () => answer("setup-consent", state.consent), "main"),
         ),

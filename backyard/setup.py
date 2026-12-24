@@ -18,8 +18,8 @@ from contextlib import closing
 from . import settings
 from .passes import Refusal
 from .places import Places
+from .settings import CONSENT
 
-CONSENT = "2026-12-draft-3"  # the version of the consent text in web/view/setup.js
 TERMS = "2026-12-draft-1"  # the same for the bird model's terms
 TEST = 12  # seconds
 OFF = ("clips", "weather", "bats")  # the consent text says nothing of these
@@ -66,7 +66,8 @@ class Download:
         except ValueError:
             problem = "damaged"
         except OSError as exc:
-            problem = "space" if exc.errno == errno.ENOSPC else "offline"
+            named = {errno.ENOSPC: "space", errno.EAGAIN: "busy"}
+            problem = named.get(exc.errno, "offline")
         except Exception as exc:
             print(f"The bird model failed ({type(exc).__name__})", file=sys.stderr)
             problem = "damaged"
@@ -78,9 +79,16 @@ class Download:
             }
 
 
+def _at_once(name, save):
+    save()
+    return True
+
+
 class Setup:
     """`turn_off` ends what the consent text rules out, or raises. `leave` ends every
-    pass. `paused` also knows of a pause that could not be saved."""
+    pass. `paused` also knows of a pause that could not be saved. `hold` saves
+    something, and keeps trying if the memory card refuses. It says whether it is
+    saved."""
 
     def __init__(
         self,
@@ -93,9 +101,13 @@ class Setup:
         paused=None,
         turn_off=lambda: None,
         leave=lambda: None,
+        hold=_at_once,
     ):
         self._folder, self._hardware = folder, hardware
         self._saved = {} if damaged else dict(saved)
+        self._agreed = "consent" in self._saved  # to any text, at any time
+        if not settings.consented(self._saved):
+            self._saved.pop("consent", None)
         self.damaged = damaged
         self.places = Places()
         self._lock = threading.RLock()
@@ -106,7 +118,7 @@ class Setup:
         self._tested = set()
         self._tester = None
         self._paused = paused or (folder / "PAUSE").exists
-        self._turn_off, self._leave = turn_off, leave
+        self._turn_off, self._leave, self._hold = turn_off, leave, hold
         self._model = model or Download(hardware)
         if "terms" in self._saved:
             self._model.start(again=True)
@@ -152,7 +164,7 @@ class Setup:
                 "screen": screen,
                 "damaged": self.damaged,
                 "paused": self._paused(),
-                "agreed": "consent" in saved,
+                "agreed": self._agreed,
                 "name": saved.get("name", "My backyard"),
                 "place": self._place(),
                 "zone": saved.get("zone"),
@@ -201,11 +213,22 @@ class Setup:
             raise Refusal(400, "bad_request")
         if not self._hardware.clock():  # the entry needs a true date
             raise Refusal(503, "clock")
+        # Until everything else is off, no earlier agreement counts either, also
+        # after a restart. Nor do the choices that belonged to it.
         with self._lock:
-            # Until everything else is off, no earlier agreement counts either.
-            self._saved = {k: v for k, v in self._saved.items() if k != "consent"}
+            gone = "consent", *OFF
+            self._saved = {k: v for k, v in self._saved.items() if k not in gone}
+        if not self._hold("consent", self._withdraw):  # not while holding the lock
+            raise Refusal(503, "unavailable")
+        with self._lock:
+            self._agreed = True
             self._turn_off()
             self._save(**dict.fromkeys(OFF), consent=settings.agreed(arg))
+
+    def _withdraw(self):
+        with self._lock:
+            if not self._closed.is_set() and "consent" not in self._saved:
+                self._save()
 
     def _settle(self, arg):
         spot = re.fullmatch(r"(-?\d{1,2}(?:\.\d{1,6})?),(-?\d{1,3}(?:\.\d{1,6})?)", arg)

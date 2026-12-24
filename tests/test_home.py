@@ -701,7 +701,8 @@ class FakeControl:
     def hearing(self):
         return {"listening": self.on, "unsaved": bool(self.reply)}
 
-    def listen(self, on):
+    def listen(self, on, by=None):
+        self.by = by
         self.on = on
         self.calls.append(on)
         return self.reply
@@ -733,6 +734,7 @@ class PauseTests(DoorCase):
         self.control.reply = {"unsaved": True}
         self.assertEqual(self.pause(owner), (200, {"v": 1, "unsaved": True}))
         self.assertEqual(self.control.calls, [False] * 3)
+        self.assertEqual(self.control.by, "Kitchen tablet")
 
     def test_a_missing_expired_or_removed_pass_can_do_nothing(self):
         owner, second = self.owner(), self.owner()

@@ -411,6 +411,8 @@ later("A removed device is out at once, during setup and after it", async (box, 
   await birds(first);
   // The owner can also remove a phone that was lost.
   await second.goto(box.home + "#" + box.card);
+  // The page draws itself again for the scanned address. Type only after that.
+  await title(second, "Connect with the card");
   await second.getByLabel("A name for this device").fill("Lost phone");
   await tap(second, "Connect");
   await birds(second);
@@ -590,11 +592,12 @@ later("A phone that can only watch pauses the box, and needs the card to start i
   assert(!watcher.sent.some((line) => line.includes("/v1/owner")));
   // Both phones say it above the birds, and it goes when listening starts again.
   await tap(watcher, "Back to the birds");
-  for (const one of [watcher, page]) await expect(one.locator("#paused")).toHaveText(/To start it again you need the code/, { timeout: 12000 });
+  for (const one of [watcher, page]) await expect(one.locator("#paused")).toHaveText(/To start it again you need the code from the box's card. Paused by: Hall tablet\.$/, { timeout: 12000 });
   await fits(watcher);
   await shoot(watcher, "paused-birds");
   await tap(page, "Settings");
   await expect(page.locator("#paused")).toBeHidden();
+  await expect(page.locator("#box").getByText("Paused by: Hall tablet.")).toBeVisible();
   await tap(page, "Turn listening on again");
   if (await page.locator("dialog").count()) {
     await page.getByRole("textbox", { name: "Card code" }).fill(box.card);

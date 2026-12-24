@@ -18,6 +18,7 @@ from .sightings import plain, read_private, write_private
 FILE = "settings.json"
 LIMIT = 8192
 DEVICE = r"(?:plug)?hw:CARD=[A-Za-z0-9_]+,DEV=[0-9]+"
+CONSENT = "2026-12-draft-4"  # the version of the consent text in web/view/setup.js
 CHOICES = ("overlap", "clips", "bats", "weather", "home")  # all off unless true
 AGAIN = "Set the station up again, or move that file aside and start over."
 
@@ -153,10 +154,17 @@ def agreed(text, now=None):
     return {"at": int(time.time() if now is None else now), "text": text}
 
 
+def consented(values):
+    """An agreement counts only for the exact text that was shown."""
+    return (values.get("consent") or {}).get("text") == CONSENT
+
+
 def missing(values):
     """What still keeps the station from listening, in plain words, or None."""
     if not values.get("consent"):
         return "Nobody has recorded that the household agrees to listening."
+    if not consented(values):
+        return "The household agreed to an earlier text and has to be asked again."
     if values.get("latitude") is None or values.get("longitude") is None:
         return "The approximate location is missing."
     if not values.get("device"):

@@ -241,6 +241,14 @@ class Passes:
                     return device, renew
         return None, False
 
+    def holder(self, token):
+        """Like check, but it never waits for the memory card. For a pause."""
+        digest, now = self._hash(token), self._now()
+        for device in self._saved["devices"] if digest else ():
+            if hmac.compare_digest(device["hash"], digest) and device["expires"] > now:
+                return device
+        return None
+
     def _add(self, name, role, replaces):
         kept = [d for d in self._live() if d["device"] != replaces]
         if len(kept) >= DEVICES:

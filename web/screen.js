@@ -505,6 +505,13 @@ async function poll() {
         $("settings").onclick = () =>
           window.open(config.settings + "#window", "_blank", "noopener");
       }
+      if (typeof config.trouble === "string") {
+        $("settings").hidden = false;
+        $("settings").textContent = "No settings: why?";
+        $("noSettingsWhy").textContent = config.trouble;
+        $("settings").onclick = () => $("noSettings").showModal();
+        $("closeNoSettings").onclick = () => $("noSettings").close();
+      }
       $("place").textContent = config.name;
       startYard(config);
       if (config.weather || config.demo)
