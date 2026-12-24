@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,11 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(self.file.exists())
         self.assertIn("--latitude", self.refuse())
         self.assertIn("--device", self.refuse(*TYPED[2:]))
+
+    def test_the_example_in_the_readme_works(self):
+        text = (ROOT / "README.md").read_text()
+        example = json.loads(re.search(r"```json\n(.*?)```", text, re.S)[1])
+        self.assertIsNone(settings.missing(settings.check(example)))
 
     def test_no_listening_without_consent_or_with_gaps(self):
         for gap, reason in (

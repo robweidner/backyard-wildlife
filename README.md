@@ -88,12 +88,12 @@ The station can read its settings from `~/.local/state/backyard-wildlife/setting
   "longitude": -75.0,
   "zone": "America/New_York",
   "device": "plughw:CARD=Device,DEV=0",
-  "consent": { "at": 1782475200, "text": "written-by-hand" },
+  "consent": { "at": 1782475200, "text": "2026-12-draft-4" },
   "overlap": true
 }
 ```
 
-- **`consent` is needed whenever this file exists.** `at` is when the household agreed, in seconds since 1970 (`date +%s` prints the time now). `text` is a short label for what they agreed to. Without it the microphone stays off, even if everything else is there or typed.
+- **`consent` is needed whenever this file exists.** `at` is when the household agreed, in seconds since 1970 (`date +%s` prints the time now). `text` is the version of the text they agreed to, which is in `web/view/setup.js`. Read it with everyone at home first. After an update with a new text, ask again and change this entry. Without it the microphone stays off, even if everything else is there or typed.
 - `overlap`, `clips`, `bats`, `weather` and `home` are off unless they are `true`. `home` lets [paired phones and tablets](#watch-on-a-phone-or-tablet-unreleased) on your network watch. Agreeing to listening does not turn it on. `photos` is the full path of a folder.
 - The location is rounded to 0.1 degrees.
 - Make the file private with `chmod 600`. The station refuses a file that others can read, a link, or a damaged file. It then says what is wrong and leaves the microphone off.
