@@ -1,4 +1,4 @@
-"""Compare single-window and overlap detection with local reference recordings.
+"""Compare one pass and three passes per window with local reference recordings.
 
 Run from the project root with python -m tools.compare --help. Install FFmpeg
 and fetch the models first. Recordings stay in memory and results are counts.
@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from backyard.models import Model
-from backyard.overlap import Matches, scan
+from backyard.overlap import LOCAL, Matches, scan
 
 RATE = 48000
 FRAME = RATE * 3
@@ -99,7 +99,7 @@ def main():
     streams = {}
     for spec in args.files:
         taxon, path = spec.split("=", 1)
-        if prior.get(taxon, 0) < 0.03:
+        if prior.get(taxon, 0) < LOCAL:
             parser.error("Unknown species or below the regional threshold: " + taxon)
         streams[taxon] = read(path)
     if len(streams) < 2:

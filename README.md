@@ -37,7 +37,7 @@ If the browser needs a gesture, tap **Tap for sound**. For hands-free playback, 
 
 ## Listen on a Pi
 
-Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. A Pi 4 or newer is recommended for the extra audio passes. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.
+Use 64-bit Linux, Python 3.11 or 3.13, a working desktop browser and an ALSA USB microphone. The listening model uses about 0.9 GB of memory. On a 2 GB Raspberry Pi 4 in a case with a fan, [a benchmark with generated sound](docs/birdnet3.md#measured-on-a-raspberry-pi-4) took about 0.8 seconds per three-second window with one pass and left about 0.9 GB free with the bird page closed. A 2 GB board that also shows the bird page, live listening with a microphone and a full day have not been measured. Plan for a Pi 4 or Pi 5 with 4 GB or more, and [time it on your board](docs/birdnet3.md#measure-a-board) before relying on it. Check local time and time zone first. Obtain household consent before listening. Place the microphone away from private conversations.
 
 On Raspberry Pi OS with Python 3.11 or 3.13, install the tools and keep the virtual environment outside the checkout.
 
@@ -49,7 +49,7 @@ python -m pip install -r requirements.txt
 arecord -L
 ```
 
-Read the [BirdNET 2.4 model terms](https://github.com/birdnet-team/BirdNET-Analyzer#license) first. The following command downloads the model files to your user account and verifies three pinned SHA-256 digests. These files are separate from the code and required only for listening.
+Listening uses the BirdNET+ V3.0 audio model and the BirdNET+ Geomodel V4.0 by the BirdNET team. Read their [model license](https://github.com/birdnet-team/model-converter/blob/main/MODEL_LICENSE.md) and [acceptable use policy](https://github.com/birdnet-team/model-converter/blob/main/ACCEPTABLE_USE.md) first. The following command downloads four files, about 390 MB, to your user account and verifies their pinned sizes and SHA-256 digests. These files are separate from the code and required only for listening.
 
 ```sh
 python -m backyard --fetch-models
@@ -62,11 +62,15 @@ python -m backyard --listen --device plughw:CARD=Device,DEV=0 \
   --latitude 40 --longitude -75 --name "Garden" --overlap
 ```
 
+On a Pi 4, `--overlap` does little unless you also add `--threads 4`. See [what was measured](docs/birdnet3.md#measured-on-a-raspberry-pi-4).
+
 Wait a few seconds for the first fresh microphone reading. Closing the browser leaves the listener running. **Press Ctrl+C in the terminal to stop listening.** Creating the empty file `~/.local/state/backyard-wildlife/PAUSE` also stops live capture and blocks the next start. Move it aside and start a new session to resume.
 
 | Option | What changes |
 | --- | --- |
-| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. |
+| `--overlap` | Analyze the whole three seconds and each half. Each species gets at most one vote per window. This triples the processing. Extra checks pause at 78 °C and resume after cooling to 74 °C if a temperature sensor is available. They are also skipped whenever they would not finish before the next window is ready, and they pause for a minute after a window takes more than two seconds. On the one Pi 4 measured, three passes took about 2.3 seconds with the default two threads, so the extra checks would rest for most windows. With `--threads 4` they took just under two seconds, with little room to spare. |
+| `--threads N` | Use one to four processor threads for the audio model. The default is two. |
+| `--timing` | Print the analysis time for every 100 windows in the terminal. |
 | `--clips` | Keep up to 48 repeated bird matches and 12 dog samples in memory. Allow playback in the browser. A quiz appears when there are three illustrated species and at least one playable bird. |
 | `--bats` | Try a native 96 kHz mono S16_LE input for possible ultrasonic sweeps. If unavailable, the station tries normal 48 kHz listening. A high sample rate alone cannot establish microphone sensitivity. |
 | `--weather` | Show the temperature and sky conditions. Tap the temperature for wind, humidity and the time of the reading. |
@@ -82,7 +86,9 @@ The station checks for new conditions about every 15 minutes. It shows the readi
 
 ### What counts
 
-A single regional model score of at least 95% can appear on the display. Otherwise the same species needs two scores of at least 80% in separate windows 3 to 30 seconds apart. Only a repeated full-window winner is eligible for a bird recording. Additional detections stay in the log as metadata. The guide includes 22 illustrated species and falls back to the scientific name for others.
+The station captures 48 kHz audio and converts each three-second window to the 32 kHz the model expects. A bird counts only if the geo model gives it a seasonal score of at least 0.1 at your coordinates. A single audio score of at least 90% can appear on the display. Otherwise the same species needs two scores of at least 70% in separate windows 3 to 30 seconds apart. A human score above 20% discards the window. A bird recording or quiz clip also needs the bird to be the highest-scoring sound of the whole window, both times. A cardinal under a louder dog can appear on the display, but its clip is not saved as a cardinal.
+
+These numbers are provisional. They were set for BirdNET+ V3.0 from one clean example recording and generated noise, without labeled yard recordings. Scores are model output, not the probability that a match is correct. We make no accuracy claim for this model in a yard until [a labeled comparison](docs/birdnet3.md) supports one. Additional detections stay in the log as metadata. The guide includes 22 illustrated species and falls back to the scientific name for others.
 
 A loud bird can still mask a quiet one. [Our small controlled comparison](docs/overlap.md) shows when the extra passes helped. Counts describe recently detected species. The system cannot tell how many individual birds are present.
 
@@ -96,13 +102,13 @@ A local JSON log in `~/.local/state/backyard-wildlife/history.json` retains up t
 
 ## Updates and removal
 
-For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
+For this preview, stop the listener before you switch releases. Extract the next release into a new folder. Check the new copy with `python3 -m backyard --check`. Reinstall dependencies if they changed. A station that listened with v0.1.1 or earlier must run `--fetch-models` again, because this version uses different model files. The earlier files in the models folder are no longer read. Keep them if you may go back to v0.1.1, which cannot listen without them. The optional [signed update installer](docs/updates.md) supports available-version notices, automatic installation while idle and rollback. A production release key and stable release are still pending. No automatic updates are enabled by cloning the project.
 
 To uninstall, stop the process. If you opted into the timer, [disable it](docs/updates.md) first. Move the checkout, virtual environment and the two user folders described above to a backup location. For the optional updater, also move its launcher in `~/.local/bin` and its two `backyard-wildlife-update` units in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`. Keep your original photos.
 
 ## Development
 
-Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone. The update tests require OpenSSH. WAV replay works without any external encoder. FFmpeg is only needed for the optional mixed-call comparison.
+Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone or download models. One test scores generated wind, water and television-like sound with the real model. It runs only where the model files were fetched. `python -m tools.bench` times the models on the same generated sound. The update tests require OpenSSH. WAV replay works without any external encoder. FFmpeg is only needed for the optional mixed-call comparison.
 
 ```sh
 python -m unittest discover -s tests
@@ -114,4 +120,6 @@ For optional browser checks use Node 22, then run `npm install --no-save --packa
 
 - Original code is [Apache 2.0](LICENSE). See [NOTICE](NOTICE).
 - Each guide photo keeps its own attribution and license in [Credits](web/guide/Credits.txt). Guide entries link to source photographs and Cornell Lab of Ornithology species accounts.
-- BirdNET 2.4 by the BirdNET team is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The [model and label files](https://github.com/Nachtzuster/BirdNET-Pi/tree/88985a3a6fb1931a33f26ba1c46717a2a444c5b7/model) are retrieved separately. Read the [upstream license](https://github.com/birdnet-team/BirdNET-Analyzer#license) before use. The code license does not grant commercial rights to those weights.
+- Listening uses the BirdNET+ V3.0 audio model (FP32 LiteRT file, release 3.0.1, [DOI 10.5281/zenodo.24362980](https://doi.org/10.5281/zenodo.24362980)) and the [BirdNET+ Geomodel V4.0](https://github.com/birdnet-team/geomodel/releases/tag/v4.0), copyright 2026 the BirdNET team. Both are under the Apache License 2.0, each with an acceptable use policy: [audio model license](https://github.com/birdnet-team/model-converter/blob/main/MODEL_LICENSE.md) and [policy](https://github.com/birdnet-team/model-converter/blob/main/ACCEPTABLE_USE.md), and the license and policy files in the geomodel release. The files are retrieved separately and are not part of this repository.
+- Backyard Wildlife is an independent project. The BirdNET team does not endorse or maintain it. The policies ask that the models not be used for covert surveillance of people or to harm wildlife. Listen only with the consent of the people nearby.
+- Local weather is optional and comes from Open-Meteo, whose free service is for non-commercial use.
