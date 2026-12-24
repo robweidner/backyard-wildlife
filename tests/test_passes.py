@@ -216,3 +216,81 @@ class PassTests(unittest.TestCase):
             with self.subTest(bad):
                 self.refused(400, "bad_request", self.p.pair_owner, bad)
         self.assertTrue(self.p.pair_owner("Küche <b>"))
+
+    def lent(self, action, arg, code, device=None, owner=True):
+        nonce = self.p.challenge("a", device)
+        given = proof(code, action, nonce, arg)
+        return self.p.prove(action, arg, nonce, given, "a", owner, device)
+
+    def test_a_lent_code_pairs_one_phone_and_only_sets_up(self):
+        code = self.p.lend()
+        self.assertNotEqual(code, self.p.card)
+        self.assertTrue(self.lent("pair-owner", "Phone", code, owner=False))
+        # Used, even if the pairing itself then fails.
+        again = self.lent, "pair-owner", "Other", code, None, False
+        self.refused(401, "bad_proof", *again)
+        self.p.pair_owner("Phone", lent=True)
+        phone = self.p.devices()[0]["device"]
+        self.assertEqual(self.p.borrower(), phone)
+        self.refused(401, "bad_proof", *again)
+        self.assertTrue(self.lent("setup-name", "Garden", code, phone))
+        for action, arg in (
+            ("home-clips", "on"), ("share", "on"), ("add-viewer", ""), ("erase", ""),
+            ("new-card", ""), ("remove-all", ""), ("listening", "on"),
+        ):  # fmt: skip
+            with self.subTest(action):
+                self.refused(401, "bad_proof", self.lent, action, arg, code, phone)
+        self.refused(401, "bad_proof", self.lent, "setup-name", "A", code, phone + 1)
+        self.assertFalse(self.lent("home-clips", "on", self.p.card, phone))
+        self.p.end_setup(True)
+        self.refused(401, "bad_proof", self.lent, "setup-name", "A", code, phone)
+        self.assertEqual(len(self.p.devices()), 1)
+
+    def test_a_lent_code_runs_out_and_a_new_one_replaces_it(self):
+        first = self.p.lend()
+        second = self.p.lend()
+        self.refused(401, "bad_proof", self.lent, "pair-owner", "A", first, None, False)
+        self.tick += passes.CODE + 1
+        self.refused(
+            401, "bad_proof", self.lent, "pair-owner", "A", second, None, False
+        )
+
+    def test_the_end_of_setup_removes_the_screen_or_everyone(self):
+        self.p.pair_owner(passes.SCREEN)
+        self.p.pair_owner("Phone")
+        self.p.end_setup(True)
+        self.assertEqual([d["label"] for d in self.p.devices()], ["Phone"])
+        self.p.end_setup(False)
+        self.assertEqual(self.p.devices(), [])
+
+    def test_a_new_card_is_worked_out_and_never_sent(self):
+        self.assertEqual(
+            passes.next_card("YC7K3M9QT2RV8XHD", NONCE), "GJPJXNHRTASZE08Q"
+        )
+        old = self.p.card
+        self.p.pair_owner("Phone")
+        self.p.renew_card(NONCE)
+        self.assertEqual(self.p.card, passes.next_card(old, NONCE))
+        self.assertEqual(self.make().card, self.p.card)
+        self.assertEqual(len(self.p.devices()), 1)
+        self.p.choose("home_clips", True)
+        self.p.renew_card(NONCE, erase=True)
+        self.assertEqual((self.p.devices(), self.p.choice("home_clips")), ([], False))
+
+    def test_a_card_made_before_the_first_start(self):
+        for name in ("passes.json", "card.code"):
+            (self.root / name).unlink()
+        for name, text in (
+            ("card.code", "YC7K-3M9Q-T2RV-8XHD"),
+            ("card.name", "ab12\n"),
+        ):
+            (self.root / name).write_text(text)
+            (self.root / name).chmod(0o600)
+        made = self.make()
+        self.assertEqual(
+            (made.new_card, made.card, made.name), (None, "YC7K3M9QT2RV8XHD", "ab12")
+        )
+        (self.root / "passes.json").unlink()
+        (self.root / "card.name").write_text("../x")
+        with self.assertRaises(ValueError):
+            self.make()

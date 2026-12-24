@@ -117,6 +117,16 @@ It has two separate parts:
 
 **Shared clips can contain voices.** The station looks for speech before it sends a clip, but this has not been tested on real voices. Do not rely on it. Share clips only if everyone who may be heard agrees.
 
+### Set up a box from a phone
+
+`python -m backyard --station` runs the station as a household box. It asks for its settings on a page that a phone opens by scanning a card, or on the box's own screen. It then listens, and starts again after a power cut without anyone's help. [Setting up a box](docs/setup.md) describes the steps, the card and what a neighbor could do.
+
+Try it on this computer with a pretend microphone, download and birds:
+
+```sh
+python3 -m tools.setup          # add --lan to use your own phone
+```
+
 ### Try it with a simulated station
 
 This needs Python 3.11 or newer and nothing else. It opens no microphone, uses made-up birds and a pretend sharing service, and stays on this computer.
@@ -166,6 +176,7 @@ npm install --no-save --package-lock=false @playwright/test@1.66.1
 npx playwright install chromium
 node tests/browser.mjs                      # the station display
 node tests/view.mjs                         # the home page and the sharing site
+node tests/setup.mjs                        # first setup, with a pretend box
 python3 -m tools.slice --check              # a simulated station, both pages and a pretend service
 node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs   # what the sharing service accepts
 ```
@@ -178,4 +189,5 @@ All of them use simulated data and stay on this computer. The [sharing service](
 - Each guide photo keeps its own attribution and license in [Credits](web/guide/Credits.txt). Guide entries link to source photographs and Cornell Lab of Ornithology species accounts.
 - Listening uses the BirdNET+ V3.0 audio model (FP32 LiteRT file, release 3.0.1, [DOI 10.5281/zenodo.24362980](https://doi.org/10.5281/zenodo.24362980)) and the [BirdNET+ Geomodel V4.0](https://github.com/birdnet-team/geomodel/releases/tag/v4.0), copyright 2026 the BirdNET team. Both are under the Apache License 2.0, each with an acceptable use policy: [audio model license](https://github.com/birdnet-team/model-converter/blob/main/MODEL_LICENSE.md) and [policy](https://github.com/birdnet-team/model-converter/blob/main/ACCEPTABLE_USE.md), and the license and policy files in the geomodel release. The files are retrieved separately and are not part of this repository.
 - Backyard Wildlife is an independent project. The BirdNET team does not endorse or maintain it. The policies ask that the models not be used for covert surveillance of people or to harm wildlife. Listen only with the consent of the people nearby.
+- Towns and US ZIP codes in `web/places.txt` come from [GeoNames](https://www.geonames.org/), shortened and rounded, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - Local weather is optional and comes from Open-Meteo, whose free service is for non-commercial use.

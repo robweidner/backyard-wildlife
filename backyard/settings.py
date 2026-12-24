@@ -182,3 +182,9 @@ def use_zone(saved):
     if "zone" in saved:
         os.environ["TZ"] = saved["zone"]
         time.tzset()
+
+
+def photos(saved):
+    """The folder of scene pictures, if it is still there."""
+    folder = Path(saved["photos"]) if "photos" in saved else None
+    return folder if folder and folder.is_dir() else None

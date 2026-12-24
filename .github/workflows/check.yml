@@ -34,5 +34,6 @@ jobs:
           fi
       - run: node tests/browser.mjs
       - run: node tests/view.mjs
+      - run: node tests/setup.mjs
       - run: python -m tools.slice --check
       - run: node --test cloud/tests/protocol.test.mjs cloud/tests/functions.test.mjs

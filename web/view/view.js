@@ -401,7 +401,7 @@ export function watch(root, source) {
       received = performance.now();
     } catch (error) {
       if (stopped) return;
-      if ([401, 404, 410].includes(error.status)) return lose(error);
+      if ([401, 404, 409, 410].includes(error.status)) return lose(error);
       failures++;
       wait = Math.max(
         (error.wait ?? 0) * 1000,

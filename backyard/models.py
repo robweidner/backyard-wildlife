@@ -43,6 +43,7 @@ FILES = {
         851671,
     ),
 }
+TOTAL = sum(size for _, _, size in FILES.values())
 CAPTURE_RATE = 48000
 RATE = 32000
 SAMPLES = RATE * 3
@@ -100,16 +101,25 @@ def verify(name, path=None):
     return path
 
 
-def fetch():
+def fetch(progress=None):
+    """Download what is missing and check everything.
+
+    progress(done, checking) receives the bytes that are here so far.
+    """
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for left in DATA.glob("part-*"):  # from a download that lost power
+        left.unlink()
+    done = 0
+    tell = progress or (lambda *_: None)
     for name, (base, _, size) in FILES.items():
         path = DATA / name
+        tell(done, path.exists())
         try:
             verify(name)
         except ValueError:
             # Missing or damaged. The copy in place is replaced only by a
             # download that verified.
-            with NamedTemporaryFile(dir=DATA, delete=False) as tmp:
+            with NamedTemporaryFile(dir=DATA, prefix="part-", delete=False) as tmp:
                 pending = Path(tmp.name)
                 try:
                     with urlopen(base + name, timeout=90) as response:
@@ -117,12 +127,16 @@ def fetch():
                             if tmp.tell() + len(chunk) > size:
                                 raise ValueError("Oversized model")
                             tmp.write(chunk)
+                            tell(done + tmp.tell(), False)
                     tmp.flush()
+                    tell(done + size, True)
                     verify(name, pending)
                     os.replace(pending, path)
                 finally:
                     pending.unlink(missing_ok=True)
-        print("Verified", name, flush=True)
+        done += size
+        if progress is None:
+            print("Verified", name, flush=True)
 
 
 def _filters(np):

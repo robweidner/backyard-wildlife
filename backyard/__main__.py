@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import sys
 import threading
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from . import settings
 from .server import WEB, Display, static_files
+from .sightings import write_private
 
 STATE = Path.home() / ".local/state/backyard-wildlife"
 NAME = "My backyard"
@@ -169,23 +171,56 @@ def check(names):
             raise ValueError("Invalid guide photo")
     from . import (
         audio,
+        card,
         home,
         listener,
         models,
         overlap,
+        places,
         share,
         sightings,
         simulate,
+        station,
         weather,
     )
 
     assert audio.WINDOW == 288000 and listener and models and overlap and weather
     assert len(sightings.HEADER) == 44 and simulate and share
-    assert home.page_files()
+    assert home.page_files().keys() >= {"/" + name for name in home.PAGE}
+    assert station and len(card.squares("check")) == card.SIZE
+    if not places.Places().search("Philadelphia, PA"):
+        raise ValueError("The list of places is incomplete")
     demo = Demo(names)
     if len(demo.snapshot("/matches", 1000)["events"]) != 4:
         raise ValueError("Demo unavailable")
     print("Display, guide, demo and station modules OK")
+
+
+def make_card(file):
+    """Write the page to print, for the owner of this computer. It makes a new
+    code only if the station never started."""
+    from . import card, home
+    from .passes import Passes
+
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    passes = Passes(STATE)
+    address = f"http://yardchorus-{passes.name}.local:{home.PORT}/"
+    if os.path.lexists(file):
+        raise ValueError(f"{file} is already there. Choose a new name.")
+    write_private(file, card.page(address, passes.card).encode())
+    print("The card is ready to print. Delete the file afterwards:", file)
+
+
+def run_station(args, names):
+    """Set up from a phone or the screen, then listen. Ends cleanly for a service."""
+    from .hardware import Hardware
+    from .station import Station
+
+    options = {"port": args.home_port, "share_url": args.share_url}
+    with session():
+        station = Station(STATE, names, Hardware(), threads=args.threads, **options)
+        signal.signal(signal.SIGTERM, lambda *_: station.stop())
+        station.run()
 
 
 def main():
@@ -207,6 +242,18 @@ def main():
         action="store_true",
         help="Start local capture after household consent. Options left out come "
         "from the saved settings",
+    )
+    mode.add_argument(
+        "--station",
+        action="store_true",
+        help="Run as a household box: set up from a phone or the attached screen, "
+        "then listen. Made for a service",
+    )
+    mode.add_argument(
+        "--card",
+        type=Path,
+        metavar="FILE",
+        help="Write this station's card as a page to print, with its secret code",
     )
     mode.add_argument(
         "--fetch-models",
@@ -288,9 +335,13 @@ def main():
         from .models import fetch
 
         return fetch()
+    if args.card:
+        return make_card(args.card)
     names = json.loads((WEB / "names.json").read_text())
     if args.check:
         return check(names)
+    if args.station:
+        return run_station(args, names)
     if args.listen:
         # Typing every option is a decision made there and then. Saved settings
         # can start by themselves, so they need the household's saved consent.

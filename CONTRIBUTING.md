@@ -8,4 +8,6 @@ Use generated signals or appropriately licensed fixtures. Changes to capture, ne
 
 Phone and tablet viewing and sharing are unreleased and off by default. [The station protocol](docs/protocol.md) says what a station may send, and `tests/test_protocol.py` compares its examples with the code. Change the page, the station, the pretend service in `tests/fake_cloud.py` and the real one in `cloud/supabase` together. Anything new that leaves a home needs its own choice, off at first. Do not describe the speech check as protection. It has not been tested on real voices. Keep service keys out of the repository. Use `python3 -m tools.slice --check` to see one simulated station work from pairing to sharing.
 
+First setup is described in [docs/setup.md](docs/setup.md). Its consent text has a version in `backyard/setup.py`. Change both together, and only with the maintainer's approval. Everything setup asks of the computer goes through `backyard/hardware.py`, so tests can replace it and never open a microphone. Use `python3 -m tools.setup` to see it.
+
 Report sensitive security issues through GitHub private vulnerability reporting if available. Never post private details in a public issue.

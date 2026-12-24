@@ -1,0 +1,373 @@
+"""The box as a service: setup, listening, trouble, a new card and an empty box."""
+
+import contextlib
+import http.client
+import io
+import json
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from backyard import discovery, passes, settings, setup, station
+from backyard.passes import next_card, proof
+from backyard.simulate import Pretend
+
+ROOT = Path(__file__).resolve().parent.parent
+NAMES = json.loads((ROOT / "web/names.json").read_text())
+MIC = "plughw:CARD=Device,DEV=0"
+READY = {
+    "latitude": 40.0, "longitude": -75.1, "zone": "UTC", "device": MIC,
+    "consent": {"at": 1782475200, "text": "test"},
+    "terms": {"at": 1782475200, "text": "test"}, "home": True, "ready": True,
+}  # fmt: skip
+
+
+class StationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.output = io.StringIO()
+        for redirect in (contextlib.redirect_stdout, contextlib.redirect_stderr):
+            context = redirect(self.output)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.box = Pretend(fast=True)
+        self.addCleanup(self.stop)
+        self.thread = self.cookie = None
+
+    def start(self, saved=None, **options):
+        if saved is not None:
+            settings.save(self.root, saved)
+        options = {"port": 0, "lan": False, "waits": (0.05, 0.05)} | options
+        self.station = station.Station(self.root, NAMES, self.box, **options)
+        self.thread = threading.Thread(target=self.station.run)
+        self.thread.start()
+        self.until(lambda: self.shown())
+        code = self.root / "card.code"
+        self.card = passes.tidy(code.read_text()) if code.exists() else None
+
+    def stop(self):
+        if self.thread:
+            self.station.stop()
+            self.thread.join(10)
+            self.assertFalse(self.thread.is_alive())
+
+    def until(self, look, seconds=10):
+        stop = time.monotonic() + seconds
+        while not (seen := look()):
+            self.assertLess(time.monotonic(), stop, "Timed out")
+            time.sleep(0.01)
+        return seen
+
+    def shown(self):
+        try:
+            return json.loads((self.root / station.SHOWN).read_text())
+        except FileNotFoundError:
+            return None
+
+    def ask(self, method, path, body=None):
+        host = f"127.0.0.1:{self.station.port}"
+        headers = {"Host": host, "Origin": "http://" + host}
+        headers |= {"Cookie": "yc_pass=" + self.cookie} if self.cookie else {}
+        headers |= {"Content-Type": "application/json"} if body else {}
+        conn = http.client.HTTPConnection(host, timeout=5)
+        try:
+            conn.request(method, path, json.dumps(body) if body else None, headers)
+            reply = conn.getresponse()
+            if cookie := reply.getheader("Set-Cookie"):
+                self.cookie = re.match(r"yc_pass=([^;]*)", cookie)[1]
+            data = reply.read()
+            return reply.status, json.loads(data) if data else None
+        finally:
+            conn.close()
+
+    def act(self, action, arg="", card=None):
+        self.nonce = self.ask("POST", "/v1/challenge")[1]["nonce"]
+        given = proof(card or self.card, action, self.nonce, arg)
+        ask = {"v": 1, "action": action, "arg": arg, "nonce": self.nonce}
+        return self.ask("POST", "/v1/owner", ask | {"proof": given})
+
+    def pair(self):
+        self.assertEqual(self.act("pair-owner", "Phone")[0], 204)
+
+    def finish(self, how="home"):
+        for action, arg in (
+            ("setup-consent", setup.CONSENT), ("setup-place", "40,-75.1"),
+            ("setup-zone", "UTC"), ("setup-model", setup.TERMS), ("setup-test", MIC),
+        ):  # fmt: skip
+            self.assertEqual(self.act(action, arg)[0], 204, action)
+        look = lambda: self.ask("GET", "/v1/setup")[1]  # noqa: E731
+        self.until(lambda: look()["test"]["state"] == "done")
+        self.until(lambda: look()["model"]["state"] == "ready")
+        self.assertEqual(self.act("setup-microphone", MIC)[0], 204)
+        self.assertEqual(self.act("setup-finish", how)[0], 204)
+
+    def listening(self):
+        return self.until(lambda: "url" in self.shown() and self.station._birds)
+
+    def test_setup_leads_to_listening_and_then_ends(self):
+        self.start()
+        self.assertEqual(self.box.opened, 0)
+        self.assertTrue(self.shown()["url"].endswith("/#screen-" + self.card))
+        self.assertEqual((self.root / station.SHOWN).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.ask("GET", "/v1/setup")[0], 401)
+        self.pair()
+        self.assertEqual(self.ask("GET", "/v1/feed")[1]["error"]["code"], "setting_up")
+        self.finish()
+        self.until(lambda: self.ask("GET", "/v1/feed")[0] == 200)
+        self.assertEqual(self.ask("GET", "/v1/setup")[0], 404)
+        self.assertEqual(self.act("setup-name", "Other")[0], 403)
+        feed = json.dumps(self.ask("GET", "/v1/feed")[1])
+        now = json.dumps(self.ask("GET", "/v1/settings")[1])
+        for text in (feed, now):  # the place is known only while setup lasts
+            self.assertNotIn("latitude", text)
+            self.assertNotIn("75.1", text)
+        self.stop()
+        self.assertIsNone(self.shown())
+        self.assertNotIn(self.card, passes.tidy(self.output.getvalue()))
+        self.assertNotIn("127.0.0.1", self.output.getvalue())
+
+    def test_without_phones_nobody_stays_connected(self):
+        self.start()
+        self.pair()
+        self.finish("no-home")
+        self.listening()
+        self.assertEqual(self.ask("GET", "/v1/feed")[0], 401)
+        self.assertEqual(self.ask("GET", "/v1/status")[1]["pairing"], "setup")
+
+    def test_a_ready_box_listens_by_itself_after_a_power_cut(self):
+        self.start(READY)
+        self.until(lambda: self.box.opened == 1)
+        self.stop()
+        self.start()
+        self.until(lambda: self.box.opened == 2)
+
+    def test_no_microphone_without_consent_or_with_a_pause_or_wrong_clock(self):
+        self.start({k: v for k, v in READY.items() if k != "consent"})
+        self.assertIn("#screen-", self.shown()["url"])  # setup asks again
+        self.stop()
+        (self.root / "PAUSE").touch()
+        self.start(READY)
+        self.until(lambda: self.shown().get("title") == "Listening is paused")
+        self.stop()
+        (self.root / "PAUSE").unlink()
+        self.box.time_known = False
+        self.start()
+        self.until(lambda: self.shown().get("title") == "Checking the time")
+        time.sleep(0.2)
+        self.assertEqual(self.box.opened, 0)
+        with patch.object(station, "LOOK", 0.05):
+            self.box.time_known = True
+            self.until(lambda: self.box.opened == 1)
+
+    def test_pause_and_resume_from_a_phone(self):
+        with patch.object(station, "LOOK", 0.05):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            self.assertEqual(self.act("listening", "off")[0], 204)
+            self.until(lambda: self.shown().get("title") == "Listening is paused")
+            self.assertFalse(self.ask("GET", "/v1/settings")[1]["box"]["listening"])
+            self.assertEqual(self.act("listening", "on")[0], 204)
+            self.until(lambda: self.box.opened == 2)
+
+    def test_an_unplugged_microphone_is_noticed_and_listening_returns(self):
+        with patch.object(station, "LOOK", 0.05):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            attached, self.box.attached = self.box.attached, []
+            self.until(
+                lambda: self.shown().get("title") == "The microphone is not connected"
+            )
+            self.assertEqual(
+                self.ask("GET", "/v1/settings")[1]["box"]["problem"], "microphone"
+            )
+            tries = self.output.getvalue().count("Listening stopped")
+            self.assertEqual(tries, 3)  # and no more until something changes
+            time.sleep(0.3)
+            self.assertEqual(self.output.getvalue().count("Listening stopped"), tries)
+            self.box.attached = attached
+            self.until(lambda: self.box.opened == 2)
+
+    def test_damaged_settings_and_log(self):
+        self.start(READY)
+        self.stop()
+        (self.root / "history.json").write_text("{")
+        self.start()
+        self.until(lambda: self.box.opened == 2)
+        self.stop()
+        self.assertTrue((self.root / "history.damaged").exists())
+        (self.root / settings.FILE).write_text("{")
+        self.start()
+        self.pair()
+        self.assertTrue(self.ask("GET", "/v1/setup")[1]["damaged"])
+        self.assertEqual(self.box.opened, 2)
+
+    def test_change_setup_keeps_the_answers(self):
+        self.start(READY)
+        self.pair()
+        self.until(lambda: self.box.opened == 1)
+        self.assertEqual(self.act("setup-again")[0], 204)
+        state = self.until(lambda: self.ask("GET", "/v1/setup")[1])
+        self.until(lambda: self.ask("GET", "/v1/setup")[0] == 200)
+        state = self.ask("GET", "/v1/setup")[1]
+        self.assertEqual((state["step"], state["place"]["latitude"]), ("finish", 40.0))
+        self.assertEqual(self.ask("GET", "/v1/feed")[0], 409)
+
+    def test_a_new_card_replaces_the_old_one(self):
+        self.start(READY)
+        self.pair()
+        old, cookie = self.card, self.cookie
+        self.assertEqual(self.act("new-card"), (204, None))
+        new = next_card(old, self.nonce)
+        self.assertEqual(passes.tidy((self.root / "card.code").read_text()), new)
+        self.assertEqual(self.act("listening", "off", card=old)[0], 401)
+        self.assertEqual(self.act("listening", "off", card=new)[0], 204)
+        self.assertEqual(self.cookie, cookie)
+
+    def test_erase_leaves_nothing_personal(self):
+        self.start(READY)
+        self.pair()
+        self.until(lambda: (self.root / "history.json").exists())
+        old, cookie = self.card, self.cookie
+        self.assertEqual(self.act("erase")[0], 204)
+        self.assertEqual(self.cookie, "")
+        self.until(lambda: "#screen-" in self.shown().get("url", ""))
+        left = {p.name for p in self.root.iterdir()}
+        self.assertEqual(left, {"card.code", "passes.json", station.SHOWN})
+        new = next_card(old, self.nonce)
+        self.assertTrue(self.shown()["url"].endswith(new))
+        self.cookie = cookie
+        self.assertEqual(self.ask("GET", "/v1/setup")[0], 401)
+        self.cookie = None
+        self.assertEqual(self.act("pair-owner", "Phone", card=old)[0], 401)
+        self.assertEqual(self.act("pair-owner", "Phone", card=new)[0], 204)
+
+    def test_an_erase_goes_on_after_a_power_cut(self):
+        settings.save(self.root, READY)
+        for name in ("history.json", station.ERASE):
+            (self.root / name).touch(0o600)
+        self.start()
+        self.assertFalse((self.root / settings.FILE).exists())
+        self.assertFalse((self.root / station.ERASE).exists())
+        self.assertEqual(self.box.opened, 0)
+
+    def test_a_box_that_shares_is_not_erased_first(self):
+        self.start(READY)
+        self.pair()
+
+        class Share:
+            state = {"state": "on", "account_hint": "o…@example.com"}
+
+            def status(self):
+                return self.state
+
+            def close(self):
+                pass
+
+        self.until(lambda: self.box.opened)
+        self.station._share = Share()
+        self.assertEqual(self.act("erase")[0], 403)
+        self.assertTrue((self.root / settings.FILE).exists())
+        self.assertEqual(passes.tidy((self.root / "card.code").read_text()), self.card)
+
+    def test_phones_reach_the_box_only_in_setup_or_by_choice(self):
+        opened = []
+        real = station.home.start
+
+        def note(*args, host):
+            opened.append(host)
+            return real(*args, host="127.0.0.1")
+
+        with (
+            patch.object(station.home, "start", note),
+            patch.object(station, "announce", lambda name: None),
+        ):
+            self.start(READY | {"home": False}, lan=True)
+            self.listening()
+            self.stop()
+            self.start(READY, lan=True)
+            self.listening()
+            self.stop()
+            self.start(READY | {"ready": False}, lan=True)
+        self.assertEqual(opened, ["127.0.0.1", "0.0.0.0", "0.0.0.0"])
+
+    def test_a_blocked_door_never_stops_listening(self):
+        with patch.object(station.home, "start", side_effect=OSError):
+            self.start(READY)
+            self.until(lambda: self.box.opened == 1)
+
+    def test_the_service_ends_cleanly(self):
+        code = (
+            "import sys; from unittest.mock import patch; import backyard.__main__ as m;"
+            "from pathlib import Path; from backyard.simulate import Pretend;"
+            "import backyard.station as s, backyard.hardware as h;"
+            "m.STATE = Path(sys.argv.pop()); h.Hardware = lambda: Pretend(True);"
+            "make = s.Station; s.Station = lambda *a, **o: make(*a, **o, lan=False);"
+            "sys.argv = ['backyard', '--station', '--home-port', '0']; m.main()"
+        )
+        run = subprocess.Popen(
+            [sys.executable, "-c", code, self.root],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )  # fmt: skip
+        try:
+            self.until(self.shown, 20)
+            run.terminate()
+            said, _ = run.communicate(timeout=20)
+        finally:
+            run.kill()
+        self.assertEqual((run.returncode, said), (0, ""))
+        self.assertIsNone(self.shown())
+
+
+def query(name, kind=1, id=7, extra=b""):
+    head = struct.pack(">6H", id, 0, 1, 0, 0, 0)
+    return head + discovery._name(name) + struct.pack(">HH", kind, 1) + extra
+
+
+class NameTests(unittest.TestCase):
+    NAME = "yardchorus-ab12.local"
+
+    def answer(self, packet, **options):
+        return discovery.answer(packet, self.NAME, "192.168.7.20", **options)
+
+    def test_answer_only_for_its_own_name(self):
+        reply = self.answer(query(self.NAME.upper()))
+        self.assertEqual(reply[:12], struct.pack(">6H", 0, 0x8400, 0, 1, 0, 1))
+        self.assertIn(socket.inet_aton("192.168.7.20"), reply)
+        for other in ("raspberrypi.local", "yardchorus-ab13.local", "local"):
+            self.assertIsNone(self.answer(query(other)))
+        self.assertIsNone(self.answer(query(self.NAME, kind=12)[:2] + reply[2:]))
+
+    def test_a_simple_resolver_gets_its_question_back(self):
+        reply = self.answer(query(self.NAME), once=True)
+        self.assertEqual(struct.unpack(">6H", reply[:12]), (7, 0x8400, 1, 1, 0, 1))
+        self.assertIn(discovery._name(self.NAME) + b"\0\1\0\1", reply)
+
+    def test_ipv6_is_answered_with_there_is_none(self):
+        reply = self.answer(query(self.NAME, kind=28))
+        kind = struct.unpack_from(">H", reply, 12 + len(discovery._name(self.NAME)))
+        self.assertEqual(kind[0], discovery.NSEC)
+
+    def test_damaged_packets_are_ignored(self):
+        good = query(self.NAME)
+        for end in range(len(good)):
+            self.assertIsNone(self.answer(good[:end].ljust(4, b"\0")))
+        loop = struct.pack(">6H", 7, 0, 1, 0, 0, 0) + b"\xc0\x0c" + b"\0\1\0\1"
+        self.assertIsNone(self.answer(loop))
+        many = struct.pack(">6H", 7, 0, 65535, 0, 0, 0) + good[12:]
+        self.assertIsNone(self.answer(many))
+
+
+if __name__ == "__main__":
+    unittest.main()

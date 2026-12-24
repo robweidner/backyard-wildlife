@@ -1,15 +1,20 @@
 // The page a station serves on its own network. Plain HTTP, no other sites.
 import { ask, el, field, Refused, watch, ago } from "./view.js";
 import { hex, hmac } from "./sha256.js";
+import { cardPicture, nextCard, SCREEN, setUp } from "./setup.js";
+import { touchKeys } from "./keys.js";
 
 const CONSENT = "2026-12-draft-1"; // the version of the clip text below
 const FORGET_CARD_AFTER = 5 * 60000;
+const FORGET_IN_SETUP = 60 * 60000; // the download alone can take a while
 const PROBLEMS = {
   bad_proof: "That card code did not match. Check the card and try again.",
   not_paired: "This device is no longer connected to the box.",
   not_allowed: "The box did not allow that.",
   slow_down: "Too many tries. Wait a few minutes, then try again.",
   not_found: "That was not found. It may have ended already.",
+  setting_up: "The box is being set up.",
+  coordinates: "Those numbers do not fit. Latitude goes from 0 to 90 and longitude from 0 to 180.",
   update_needed: "The box needs an update first.",
 };
 const problem = (error) =>
@@ -21,11 +26,13 @@ let view = null;
 let redraw = null; // refreshes the settings while a link is under way
 let card = ""; // kept in this variable only, and only for a short time
 let cardTimer = null;
+let setup = null; // the setup steps, while they last
+let own = false; // this is the box's own screen
 
 function hold(code) {
   clearTimeout(cardTimer);
   card = code;
-  if (code) cardTimer = setTimeout(() => (card = ""), FORGET_CARD_AFTER);
+  if (code) cardTimer = setTimeout(() => (card = ""), setup ? FORGET_IN_SETUP : FORGET_CARD_AFTER);
 }
 
 /** Turns what someone typed into the code on the card. */
@@ -40,9 +47,19 @@ export const tidy = (typed) =>
 function scanned() {
   const raw = location.hash.slice(1);
   if (raw) history.replaceState(null, "", location.pathname);
-  const code = tidy(raw);
+  if (raw === "window") {
+    // Opened from the box's own screen, which has no other way back.
+    const close = document.querySelector("#close");
+    close.hidden = false;
+    close.onclick = () => window.close();
+    touchKeys();
+    return {};
+  }
+  // The box's own screen gets its code from the box itself.
+  const local = raw.startsWith("screen-");
+  const code = tidy(local ? raw.slice(7) : raw);
   if (/^\d{8}$/.test(code)) return { join: code };
-  if (/^[0-9A-HJKMNP-TV-Z]{16}$/.test(code)) return { card: code };
+  if (/^[0-9A-HJKMNP-TV-Z]{16}$/.test(code)) return { card: code, local };
   return {};
 }
 
@@ -66,8 +83,10 @@ async function prove(action, arg = "") {
   const proof = hex(hmac(card, ["yc-home-1", action, nonce, arg].join("\n")));
   try {
     const response = await call("POST", "/v1/owner", { v: 1, action, arg, nonce, proof });
-    return response.status === 204 ? {} : await response.json().catch(() => ({}));
+    if (setup) hold(card); // each step gives the next one its full time
+    return response.status === 204 ? { nonce } : await response.json().catch(() => ({}));
   } catch (error) {
+    error.nonce = nonce;
     if (error.code === "bad_proof") hold("");
     throw error;
   }
@@ -112,9 +131,12 @@ const cardField = () =>
     maxlength: "24",
     placeholder: "XXXX-XXXX-XXXX-XXXX",
   });
-const nameField = () =>
+/** Something sensible to start from, so most people need not type. */
+const kind = () => (/iPad|Tablet|Android(?!.*Mobile)/.test(navigator.userAgent) ? "Tablet" : /Mobile/.test(navigator.userAgent) ? "Phone" : "Computer");
+const nameField = (value = "") =>
   field("A name for this device", {
     name: "label",
+    value,
     maxlength: "40",
     placeholder: "Kitchen tablet",
     autocomplete: "off",
@@ -130,14 +152,13 @@ function claim(first, message = "") {
       if (typed === undefined && !card) return claim(first, problem(error));
       throw error;
     }
-    hold("");
-    watchBirds();
+    arrive();
   };
   screen(
     el("h1", {}, first ? "Set up your box" : "Connect with the card"),
     el("p", {}, card ? "The card was scanned. Name this device to finish." : "Type the code from the card that came with the box, or scan the card with this device's camera."),
     el("p", { class: "error", role: "alert" }, message),
-    form(pair, "Connect", card ? null : cardField(), nameField()),
+    form(pair, "Connect", card ? null : cardField(), nameField(kind())),
     el("p", {}, "The code stays on this device. Keep the card away from the box."),
     first ? null : el("button", { type: "button", onclick: () => (hold(""), join()) }, "Use an eight-digit code instead"),
   );
@@ -161,11 +182,48 @@ function join(code = "") {
   );
 }
 
+/** Setup if it is not finished yet, and otherwise the birds. */
+async function arrive() {
+  try {
+    await json("GET", "/v1/setup");
+  } catch (error) {
+    if (error.status === 403) return waitForSetup();
+    return watchBirds();
+  }
+  setup?.stop();
+  setup = setUp({ json, change, screen, problem, qr, card: () => card, lost, birds: watchBirds }, own);
+  if (card) hold(card);
+}
+function waitForSetup() {
+  screen(
+    el("h1", {}, "The box is being set up"),
+    el("p", {}, "The birds come back when that is finished."),
+    el("button", { class: "main", type: "button", onclick: () => begin() }, "Look again"),
+  );
+}
+function lost(error) {
+  menu.hidden = true;
+  setup?.stop();
+  setup = null;
+  if (error?.code === "setting_up") return arrive();
+  begin({ lost: error?.status === 401 });
+}
+
 async function begin(scan = {}) {
+  setup?.stop();
+  setup = null;
   if (scan.card) hold(scan.card);
   try {
+    if (scan.local) {
+      own = true;
+      touchKeys();
+      await prove("pair-owner", SCREEN);
+      return arrive();
+    }
     const { pairing } = await json("GET", "/v1/status");
     if (pairing === "setup") return claim(true);
+    // A phone that comes back to setup needs its card, but no new name.
+    if (scan.card && (await json("GET", "/v1/setup").catch(() => null))) return arrive();
     if (scan.card) return claim(false);
     if (scan.join || scan.lost) return join(scan.join);
     watchBirds();
@@ -179,6 +237,8 @@ async function begin(scan = {}) {
 }
 
 function watchBirds() {
+  setup?.stop();
+  setup = null;
   hold("");
   clearTimeout(redraw);
   view?.stop();
@@ -186,10 +246,7 @@ function watchBirds() {
     every: 5000,
     feed: () => json("GET", "/v1/feed"),
     clip: async (id) => (await call("GET", "/v1/clips/" + id)).arrayBuffer(),
-    lost: () => {
-      menu.hidden = true;
-      begin({ lost: true });
-    },
+    lost,
   });
   menu.replaceChildren(el("button", { type: "button", onclick: settings }, "Settings"));
   menu.hidden = false;
@@ -200,7 +257,7 @@ async function change(action, arg) {
   if (!card) {
     const answer = await ask({
       title: "Card code needed",
-      body: ["Every change needs the code from the box's card. This page forgets it after five minutes."],
+      body: [setup ? "Scan the card again, or type its code. Setup then goes on at this step." : "Every change needs the code from the box's card. This page forgets it after five minutes."],
       fields: [cardField()],
       yes: "Continue",
     });
@@ -217,6 +274,7 @@ async function settings() {
     now = await json("GET", "/v1/settings");
   } catch (error) {
     if (error.status === 401) return begin({ lost: true });
+    if (error.code === "setting_up") return arrive();
     if (error.status !== 403)
       return void ask({ title: "Settings", body: [problem(error)], no: null });
   }
@@ -335,6 +393,8 @@ function showSettings(now, name, message = "") {
       act(now.near_screen ? "Stop pausing" : "Pause while playing", set("near-screen", now.near_screen ? "off" : "on")),
     ),
     sharing(now.sharing ?? { state: "off" }, { act, set, again, name }),
+    now.box ? boxSection(now.box, { act, set, again }) : null,
+    cardSection(now.box, { act }),
   );
   if (["linking", "confirm"].includes(now.sharing?.state))
     redraw = setTimeout(poll, 5000);
@@ -349,6 +409,95 @@ function showSettings(now, name, message = "") {
     }
     if (error.isConnected) redraw = setTimeout(poll, 5000);
   }
+}
+
+const TROUBLE = {
+  microphone: "The microphone is not connected. Plug it back in, and listening starts again.",
+  listening: "Listening keeps stopping. Unplug the box, wait ten seconds, and plug it in again. If that does not help, choose Change setup.",
+};
+/** Things only a box that runs by itself can do. */
+function boxSection(box, { act, set, again }) {
+  const phonesOff = act("Turn off watching on phones", async () => {
+    const agreed = await ask({
+      title: "Turn off watching on phones?",
+      body: [
+        "Phones and tablets, this one too, can no longer reach the box.",
+        box.screen ? "To turn it on again, use Settings on the box's own screen." : "This box has no screen. To reach it again you would have to attach one. To stop listening for a while, pause it instead.",
+      ],
+      yes: "Turn off",
+    });
+    if (agreed && (await change("home-viewing", "off"))) screen(el("h1", {}, "Watching on phones is off"), el("p", {}, "The box keeps listening."));
+  });
+  const phonesOn = act("Turn on watching on phones", async () => {
+    const agreed = await ask({
+      title: "Watch on phones and tablets?",
+      body: ["Devices that you connect can see the birds on your home Wi-Fi.", "The box does not encrypt this. Someone already on your Wi-Fi with the right tools could read the list of birds."],
+      yes: "Turn on",
+    });
+    if (agreed && (await change("home-viewing", "on"))) await again("Phones can connect in a few seconds. Scan the card with the phone.");
+  });
+  const redo = act("Change setup", async () => {
+    const agreed = await ask({ title: "Change setup?", body: ["Listening stops until you finish. Your answers are kept, and you can change the place, time zone, microphone and name."], yes: "Change setup" });
+    if (!agreed || !(await change("setup-again"))) return;
+    const wait = async (tries) => {
+      if (await json("GET", "/v1/setup").catch(() => null)) return arrive();
+      if (tries) return new Promise((next) => setTimeout(next, 500)).then(() => wait(tries - 1));
+      return begin();
+    };
+    await wait(20);
+  });
+  return el(
+    "section",
+    { id: "box" },
+    el("h2", {}, "The box"),
+    box.problem ? el("p", { class: "why" }, TROUBLE[box.problem] ?? TROUBLE.listening) : null,
+    el("p", {}, box.listening ? "Listening is on." : "Listening is paused. The microphone is off."),
+    act(box.listening ? "Pause listening" : "Turn listening on again", set("listening", box.listening ? "off" : "on")),
+    el("div", { class: "row" }, redo, own || location.hostname === "127.0.0.1" ? phonesOn : null, phonesOff),
+  );
+}
+
+/** Both sides work out the new code from the old one, so it never travels. */
+async function newCard(action, box) {
+  const title = action === "erase" ? "The box is erased" : "Your new card";
+  if (!card) {
+    const answer = await ask({ title: "Card code needed", body: ["This needs the code from the box's card."], fields: [cardField()], yes: "Continue" });
+    if (!answer) return;
+    hold(tidy(answer.card));
+  }
+  const old = card;
+  let nonce;
+  let sure = true;
+  try {
+    ({ nonce } = await prove(action));
+  } catch (error) {
+    if (error instanceof Refused || !error.nonce) throw error;
+    ({ nonce } = error); // no answer came, so the box may have done it or not
+    sure = false;
+  }
+  hold("");
+  screen(
+    el("h1", {}, title),
+    el("p", {}, action === "erase" ? "Its birds, settings and connected devices are gone, and the old card no longer works. Whoever sets it up next needs this new card." : "The old card no longer works. Devices that are connected stay connected."),
+    sure ? null : el("p", { class: "why" }, "The box did not answer. Try this code first. If it is refused, the old card still works."),
+    cardPicture(nextCard(old, nonce), box?.address ?? location.origin + "/", qr),
+    el("p", {}, "Print this page or take a photo before you leave it. It is not shown again."),
+    el("div", { class: "row" }, el("button", { class: "main", type: "button", onclick: () => window.print() }, "Print"), el("button", { type: "button", onclick: () => begin() }, "I have saved it")),
+  );
+}
+function cardSection(box, { act }) {
+  const renew = act("Make a new card code", async () => {
+    if (await ask({ title: "Make a new card code?", body: ["Do this if someone else may have seen the card. The old card stops working at once. Have paper or a camera ready."], yes: "Make a new code" })) await newCard("new-card", box);
+  });
+  const erase = act("Erase this box", async () => {
+    const agreed = await ask({
+      title: "Erase this box?",
+      body: ["This deletes its birds, settings, place and connected devices, and it stops listening. Do it before you give the box away.", "If you shared birds outside your home, first choose Stop and delete everything shared.", "The card gets a new code. Have paper or a camera ready."],
+      yes: "Erase everything",
+    });
+    if (agreed) await newCard("erase", box);
+  }, "risk");
+  return el("section", { id: "card" }, el("h2", {}, "The card"), el("p", {}, "Every change needs the card. Keep it private and away from the box."), el("div", { class: "row" }, renew, box ? erase : null));
 }
 
 const REASONS = {

@@ -8,6 +8,7 @@ import sys
 import time
 from array import array
 
+from .hardware import Hardware
 from .listener import Listener
 from .sightings import HEADER
 
@@ -68,3 +69,62 @@ class Simulated(Listener):
                 time.sleep(max(0, due - time.monotonic()))
         finally:
             self.tell("discard")
+
+
+class Pretend(Hardware):
+    """A computer that does not exist, for trying setup and testing the service."""
+
+    size, model = 390_581_675, "simulated"
+
+    def __init__(self, fast=False):
+        self.fast = fast
+        self.attached = [("plughw:CARD=Device,DEV=0", "USB PnP Sound Device")]
+        self.has_screen = False
+        self.time_known = self.room = self.online = True
+        self.loud = 0.3
+        self.opened = 0  # how often something asked for the microphone
+
+    def clock(self):
+        return self.time_known
+
+    def microphones(self):
+        return list(self.attached)
+
+    def hear(self, device, seconds):
+        self.opened += 1
+        if device not in dict(self.attached):
+            raise OSError("The microphone could not be opened")
+        for n in range(seconds * 10):
+            time.sleep(0.02 if self.fast else 0.1)
+            yield self.loud * abs(math.sin(n / 3)) + 0.004
+
+    def screen(self):
+        return self.has_screen
+
+    def space(self):
+        return self.room
+
+    def fetch(self, progress):
+        steps = 20
+        for n in range(steps + 1):
+            if not self.online:
+                raise OSError("No connection")
+            progress(self.size * n // steps, n == steps)
+            time.sleep(0.05 if self.fast else 0.4)
+
+    def listener(self, args, names, folder, sightings):
+        return Fragile(self, args, names, folder, sightings, self.fast)
+
+
+class Fragile(Simulated):
+    """A made-up station whose microphone can be unplugged."""
+
+    def __init__(self, computer, *args):
+        super().__init__(*args)
+        self.computer = computer
+
+    def play(self, number):
+        if self.args.device not in dict(self.computer.attached):
+            raise OSError("The microphone could not be opened")
+        self.computer.opened += not number
+        super().play(number)

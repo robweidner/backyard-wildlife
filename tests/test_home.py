@@ -10,9 +10,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from backyard import home
+from backyard import home, setup
 from backyard.passes import proof
 from backyard.sightings import HEADER
+from backyard.simulate import Pretend
 
 ROOT = Path(__file__).resolve().parent.parent
 ID = "778f369fe3f5858820b87eecc0edb92e"
@@ -66,7 +67,7 @@ class FakeShare:
         self.calls.append(("off", erase))
 
 
-class HomeTests(unittest.TestCase):
+class DoorCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -157,6 +158,8 @@ class HomeTests(unittest.TestCase):
         )
         return self.pass_from_reply()
 
+
+class HomeTests(DoorCase):
     def test_a_new_box_offers_only_setup(self):
         self.assertEqual(
             self.ask("GET", "/v1/status"), (200, {"v": 1, "pairing": "setup"})
@@ -687,3 +690,105 @@ class HomeTests(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(results, [200] * 30)
+
+
+class SetupDoorTests(DoorCase):
+    """The same door while first setup lasts."""
+
+    def begin(self):
+        self.computer = Pretend(fast=True)
+        self.setup = setup.Setup(self.root, self.computer, {})
+        self.addCleanup(self.setup.close)
+        self.box.door.setup = self.setup
+
+    def test_only_an_owner_sees_setup_and_only_while_it_lasts(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        paths = "/v1/setup", "/v1/places?q=Philadelphia"
+        for path in paths:
+            self.assertEqual(
+                self.code(self.ask("GET", path, cookie=owner)), (404, "not_found")
+            )
+        self.begin()
+        for path in paths:
+            self.assertEqual(self.code(self.ask("GET", path)), (401, "not_paired"))
+            self.assertEqual(
+                self.code(self.ask("GET", path, cookie=viewer)), (403, "not_allowed")
+            )
+            self.assertEqual(self.ask("GET", path, cookie=owner)[0], 200)
+        for cookie in (owner, viewer):
+            self.assertEqual(
+                self.code(self.ask("GET", "/v1/feed", cookie=cookie)),
+                (409, "setting_up"),
+            )
+        self.box.door.setup = None
+        self.assertEqual(self.ask("GET", "/v1/setup", cookie=owner)[0], 404)
+
+    def test_every_answer_needs_a_proof(self):
+        owner = self.owner()
+        viewer = self.viewer(owner)
+        self.begin()
+        ask = "setup-consent", setup.CONSENT
+        self.assertEqual(self.code(self.act(*ask)), (401, "not_paired"))
+        self.assertEqual(self.code(self.act(*ask, viewer)), (403, "not_allowed"))
+        wrong = self.act(*ask, owner, proof="0" * 64)
+        self.assertEqual(self.code(wrong), (401, "bad_proof"))
+        nonce = self.ask("POST", "/v1/challenge", cookie=owner)[1]["nonce"]
+        body = {"v": 1, "action": ask[0], "arg": ask[1], "nonce": nonce}
+        body["proof"] = proof(self.card, *ask[:1], nonce, ask[1])
+        foreign = self.ask(
+            "POST", "/v1/owner", body, owner, Origin="http://elsewhere.test"
+        )
+        self.assertEqual(self.code(foreign), (403, "not_allowed"))
+        self.assertEqual(self.setup.step(), "consent")
+        self.assertEqual(self.ask("POST", "/v1/owner", body, owner)[0], 204)
+        again = self.ask("POST", "/v1/owner", body, owner)
+        self.assertEqual(self.code(again), (401, "bad_proof"))
+        self.assertEqual(self.setup.step(), "place")
+
+    def test_a_removed_device_can_answer_nothing_more(self):
+        first, second = self.owner(), self.owner()
+        self.begin()
+        self.assertEqual(self.act("remove-device", "2", first)[0], 204)
+        gone = self.act("setup-consent", setup.CONSENT, second)
+        self.assertEqual(self.code(gone), (401, "not_paired"))
+        self.assertEqual(self.ask("GET", "/v1/setup", cookie=second)[0], 401)
+
+    def test_a_code_for_a_phone_goes_only_to_the_boxs_own_screen(self):
+        owner = self.owner()
+        self.begin()
+        status, reply = self.act("setup-phone", "", owner)
+        self.assertEqual((status, reply.keys()), (200, {"v", "code", "address"}))
+        real = home.Handler.set_up
+
+        def elsewhere(handler, *ask):
+            handler.client_address = ("192.168.7.9", 5000)
+            return real(handler, *ask)
+
+        with patch.object(home.Handler, "set_up", elsewhere):
+            refused = self.act("setup-phone", "", owner)
+        self.assertEqual(self.code(refused), (403, "not_allowed"))
+
+    def test_places_take_only_a_plain_question(self):
+        owner = self.owner()
+        self.begin()
+        for query in ("", "q=", "q=a&b=c", "q=" + "a" * 301, "x=a", "q=a#b"):
+            with self.subTest(query):
+                reply = self.ask("GET", "/v1/places?" + query, cookie=owner)
+                self.assertEqual(reply[0], 400)
+        found = self.ask("GET", "/v1/places?q=Z%C3%BCrich", cookie=owner)[1]["places"]
+        self.assertEqual(found[0]["zone"], "Europe/Zurich")
+
+    def test_a_station_from_the_command_line_has_no_controls(self):
+        owner = self.owner()
+        self.assertNotIn("box", self.ask("GET", "/v1/settings", cookie=owner)[1])
+        for action, arg in (
+            ("home-viewing", "off"), ("listening", "off"), ("setup-again", ""),
+            ("erase", ""), ("setup-consent", setup.CONSENT), ("setup-phone", ""),
+        ):  # fmt: skip
+            with self.subTest(action):
+                refused = self.act(action, arg, owner)
+                self.assertEqual(self.code(refused), (403, "not_allowed"))
+        self.assertEqual(self.code(self.act("erase", "x", owner))[0], 400)
+        self.assertEqual(self.act("new-card", "", owner)[0], 204)
+        self.assertEqual(self.code(self.act("near-screen", "on", owner))[0], 401)
