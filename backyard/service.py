@@ -52,6 +52,8 @@ LockPersonality=yes
 WantedBy=multi-user.target
 """
 
+# Not in the input group, which can read every keyboard: cage gets its keyboard and
+# touchscreen from systemd-logind. This still needs a check on a Raspberry Pi.
 # The terminal lines give the browser the first console, as cage needs. A login is
 # still there on the second one, with Alt and F2.
 SCREEN = """[Unit]
@@ -65,7 +67,7 @@ ConditionPathExists=/dev/tty0
 [Service]
 Type=exec
 User={user}
-SupplementaryGroups=audio video render input
+SupplementaryGroups=audio video render
 WorkingDirectory={folder}
 ExecStart={python} -m backyard.screen
 Restart=on-failure

@@ -56,7 +56,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual((self.root / screen.PAGE).stat().st_mode & 0o777, 0o600)
         line = Path(f"/proc/{self.s.browser.pid}/cmdline").read_bytes().decode()
         self.assertIn("--kiosk", line)
-        for private in (SECRET, "127.0.0.1", self.home):
+        for private in (SECRET, self.home):
             self.assertNotIn(private, line)
             self.assertNotIn(private, str(self.commands))
             self.assertNotIn(private, self.output.getvalue())
@@ -105,6 +105,24 @@ class ScreenTests(unittest.TestCase):
         for text in (b"", b"null", b"[]", b"{", b"7"):
             write_private(self.root / station.SHOWN, text)
             self.assertIsNone(screen.wanted(self.root))
+
+    def test_the_browser_may_reach_only_this_computer(self):
+        self.s.step()
+        said = self.commands[0]
+        for switch in (
+            "--disable-background-networking", "--disable-component-update",
+            "--disable-domain-reliability", "--disable-sync", "--no-pings",
+            "--proxy-server=http://127.0.0.1:9",
+            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+        ):  # fmt: skip
+            self.assertIn(switch, said)
+
+    def test_a_station_that_cannot_start_still_says_why(self):
+        port = self.door.getsockname()[1]
+        self.show(title="The box cannot start", text="Why", sign=port)
+        self.s.step()
+        self.assertIn("The box cannot start", self.page())
+        self.assertNotIn("href", self.page())
 
     def test_no_screen_means_no_browser(self):
         self.plugged = False
@@ -214,6 +232,10 @@ class ServiceTests(unittest.TestCase):
                 self.read(kind)["Install"]["WantedBy"], "multi-user.target"
             )
         self.assertNotIn("yard-chorus.service", service.render("screen", "pi"))
+
+    def test_the_screen_cannot_read_every_keyboard(self):
+        groups = self.read("screen")["Service"]["SupplementaryGroups"].split()
+        self.assertEqual(groups, ["audio", "video", "render"])
 
     def test_odd_paths_and_users(self):
         found = self.read("station", folder=Path("/srv/a b%c"), python="/opt/$x/py")

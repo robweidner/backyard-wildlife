@@ -1,8 +1,10 @@
 """The box as a service: setup, listening, trouble, a new card and an empty box."""
 
 import contextlib
+import errno
 import http.client
 import io
+import ipaddress
 import json
 import re
 import socket
@@ -17,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from backyard import discovery, listener, passes, settings, setup, station
+from backyard import discovery, listener, passes, settings, setup, share, station
 from backyard.hardware import Hardware
 from backyard.passes import next_card, proof
 from backyard.simulate import Pretend
@@ -73,8 +75,26 @@ class StationTests(unittest.TestCase):
     def shown(self):
         try:
             return json.loads((self.root / station.SHOWN).read_text())
-        except FileNotFoundError:
-            return None
+        except FileNotFoundError:  # not yet, or just erased
+            return {}
+
+    @contextlib.contextmanager
+    def full(self, *names):
+        """A memory card that takes no changes, or not to these files."""
+        real = station.write_private
+
+        def write(path, data):
+            if data is not None and (not names or path.name in names):
+                raise OSError(errno.ENOSPC, "No space left")
+            return real(path, data)
+
+        with contextlib.ExitStack() as stack:
+            for module in (station, settings, passes, share):
+                stack.enter_context(patch.object(module, "write_private", write))
+            yield
+
+    def box_says(self):
+        return self.ask("GET", "/v1/settings")[1]["box"]
 
     def ask(self, method, path, body=None):
         host = f"127.0.0.1:{self.station.port}"
@@ -134,7 +154,7 @@ class StationTests(unittest.TestCase):
             self.assertNotIn("latitude", text)
             self.assertNotIn("75.1", text)
         self.stop()
-        self.assertIsNone(self.shown())
+        self.assertEqual(self.shown(), {})
         self.assertNotIn(self.card, passes.tidy(self.output.getvalue()))
         self.assertNotIn("127.0.0.1", self.output.getvalue())
 
@@ -313,6 +333,277 @@ class StationTests(unittest.TestCase):
         self.assertFalse((self.root / station.ERASE).exists())
         self.assertEqual(self.box.opened, 0)
 
+    def test_pause_holds_when_the_card_is_full(self):
+        with (
+            patch.object(station, "LOOK", 0.05),
+            patch.object(station, "SAVE", 0.05),
+        ):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            with self.full():
+                said = self.act("listening", "off")
+                self.assertEqual(said, (200, {"v": 1, "unsaved": True}))
+                time.sleep(0.3)
+                feed = self.ask("GET", "/v1/feed")[1]["station"]["state"]
+                self.assertEqual(feed, "paused")
+                box = self.box_says()
+                self.assertEqual((box["listening"], box["unsaved"]), (False, True))
+                self.assertFalse((self.root / "PAUSE").exists())
+                self.assertTrue(self.thread.is_alive())
+            self.until(lambda: (self.root / "PAUSE").exists())
+            self.until(lambda: not self.box_says()["unsaved"])
+            self.assertFalse(self.box_says()["listening"])
+            self.until(lambda: self.shown().get("title") == "Listening is paused")
+            self.assertEqual(self.box.opened, 1)
+            with self.full():  # and a pause that was never saved can end
+                self.assertEqual(self.act("listening", "on")[0], 204)
+                self.assertEqual(self.act("listening", "off")[0], 200)
+                self.assertEqual(self.act("listening", "on")[0], 204)
+            self.until(lambda: self.box.opened >= 2)
+            self.assertFalse((self.root / "PAUSE").exists())
+
+    def test_an_unsaved_pause_is_said_on_the_screen(self):
+        with patch.object(station, "LOOK", 0.05):
+            self.start(READY)
+            self.pair()
+            with self.full("PAUSE"):
+                self.act("listening", "off")
+                self.until(lambda: station.UNSAVED in self.shown().get("text", ""))
+
+    def test_watching_on_phones_ends_when_the_card_is_full(self):
+        opened, real = [], station.home.start
+
+        def note(*args, host):
+            opened.append(host)
+            return real(*args, host="127.0.0.1")
+
+        with (
+            patch.object(station, "SAVE", 0.05),
+            patch.object(station.home, "start", note),
+            patch.object(station, "announce", lambda name: None),
+        ):
+            self.start(READY, lan=True)
+            self.listening()
+            # The stand-in says loopback, so say what the station asked for.
+            patch.object(station.home.Home, "open", True).start()
+            self.addCleanup(patch.stopall)
+            self.pair()
+            with self.full():
+                said = self.act("home-viewing", "off")
+                self.assertEqual(said, (200, {"v": 1, "unsaved": True}))
+                self.until(lambda: opened[-1] == "127.0.0.1")
+                self.assertTrue(settings.load(self.root)["home"])
+            self.until(lambda: not settings.load(self.root)["home"])
+            self.until(lambda: not self.box_says()["unsaved"])
+
+    def test_a_screen_message_that_cannot_be_written_stops_nothing(self):
+        with (
+            patch.object(station, "LOOK", 0.05),
+            patch.object(station, "SAVE", 0.05),
+        ):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            with self.full(station.SHOWN):
+                self.assertEqual(self.act("listening", "off")[0], 204)
+                time.sleep(1.5)  # long enough for the listener to end its turn
+                self.assertTrue(self.thread.is_alive())
+                self.assertFalse(self.box_says()["unsaved"])  # nothing the owner chose
+            self.until(lambda: self.shown().get("title") == "Listening is paused")
+
+    def test_an_erase_that_cannot_be_noted_changes_nothing(self):
+        self.start(READY)
+        self.pair()
+        self.until(lambda: self.box.opened == 1)
+        with self.full(station.ERASE):
+            self.assertEqual(self.act("erase")[0], 503)
+        self.assertEqual(passes.tidy((self.root / "card.code").read_text()), self.card)
+        self.assertEqual(self.act("listening", "off")[0], 204)  # still connected
+        self.assertTrue((self.root / settings.FILE).exists())
+
+    def test_a_noted_erase_is_finished_with_the_new_card(self):
+        with patch.object(station, "AGAIN", 0.05):
+            self.start(READY)
+            self.pair()
+            self.until(lambda: self.box.opened == 1)
+            with self.full("card.code"):
+                self.assertEqual(self.act("erase")[0], 503)
+                new = next_card(self.card, self.nonce)
+                self.until(lambda: not (self.root / settings.FILE).exists())
+                self.until(lambda: self.shown().get("title") == "The box cannot start")
+            self.until(lambda: self.shown().get("url", "").endswith(new))
+        self.assertFalse((self.root / station.ERASE).exists())
+        self.cookie = None
+        self.assertEqual(self.act("pair-owner", "Phone")[0], 401)
+        self.assertEqual(self.act("pair-owner", "Phone", card=new)[0], 204)
+        self.assertEqual(self.box.opened, 1)
+
+    def test_a_power_cut_during_an_erase_still_changes_the_card(self):
+        self.start(READY)
+        self.pair()
+        self.stop()
+        new = "YC7K-3M9Q-T2RV-8XHD"
+        station.write_private(self.root / station.ERASE, new.encode())
+        self.start()
+        self.assertEqual(self.card, passes.tidy(new))
+        self.assertEqual(self.ask("GET", "/v1/setup")[0], 401)
+        self.assertEqual(self.ask("GET", "/v1/status")[1]["pairing"], "setup")
+
+    def test_a_problem_is_over_when_sound_arrives(self):
+        self.start(READY, waits=(0.1,) * 60)
+        self.pair()
+        self.until(lambda: self.box.opened == 1)
+        attached, self.box.attached = self.box.attached, []
+        self.until(lambda: self.box_says()["problem"] == "microphone")
+        self.box.attached = attached
+        self.until(lambda: self.box.opened == 2)
+        self.until(lambda: self.box_says()["problem"] is None, 5)
+
+    def test_change_setup_does_not_start_a_second_download(self):
+        begun, go = [], threading.Event()
+        self.addCleanup(go.set)
+        self.box.fetch = lambda progress: (begun.append(1), go.wait(9))
+        self.start(READY | {"ready": False})
+        self.pair()
+        for _ in range(3):
+            before = self.station._setup
+            self.assertEqual(self.act("setup-again")[0], 204)
+            self.until(lambda old=before: self.station._setup not in (None, old))
+        self.assertEqual(len(begun), 1)
+
+    def test_no_pass_outlives_finish_without_phones(self):
+        self.start()
+        self.pair()
+        old = self.cookie
+        real = settings.save
+
+        def last(folder, values):
+            saved = real(folder, values)
+            if values.get("ready"):
+                # What a power cut at this moment would leave.
+                self.after = (folder / "passes.json").read_text()
+            return saved
+
+        with patch.object(settings, "save", last):
+            self.finish("no-home")
+        self.assertEqual(json.loads(self.after)["devices"], [])
+        self.stop()
+        self.cookie = old
+        self.start()
+        self.listening()
+        self.assertEqual(self.ask("GET", "/v1/feed")[0], 401)
+
+    def test_the_door_closes_after_finish_without_phones(self):
+        opened, real = [], station.home.start
+
+        def note(*args, host):
+            opened.append(host)
+            made = real(*args, host="127.0.0.1")
+            made._host = host  # so that the station sees what it asked for
+            return made
+
+        with (
+            patch.object(station.home, "start", note),
+            patch.object(station, "announce", lambda name: None),
+        ):
+            self.start(lan=True)
+            self.pair()
+            self.finish("no-home")
+            self.listening()
+            self.until(lambda: opened[-1] == "127.0.0.1", 4)
+            self.until(lambda: self.station._door and not self.station._door.open)
+        self.assertEqual(opened, ["0.0.0.0", "127.0.0.1"])
+
+    SHARED = {
+        "v": 1, "state": "on", "station_id": "a" * 32, "station_key": "b" * 43,
+        "valid": 1782475200, "since": 0, "cursor": 0, "confirmed": True,
+        "clips_text": "test", "consent": {"at": 1, "text": "x"}, "clips_sent": [],
+        "account_hint": "o…@example.com",
+    }  # fmt: skip
+
+    def shared(self):
+        """A box that shared everything, whose settings were damaged."""
+        self.start(READY)
+        self.station._passes().choose("home_clips", True)
+        self.stop()
+        data = json.dumps(self.SHARED | {"valid": int(time.time())}).encode()
+        station.write_private(self.root / "share.json", data)
+        (self.root / settings.FILE).write_text('{"v":1,')
+        still = patch.object(share.Share, "_step", lambda self, turn: 3600)
+        still.start()
+        self.addCleanup(still.stop)
+        self.start(share_url="https://127.0.0.1:9/")
+        self.pair()
+
+    def test_a_new_consent_turns_everything_else_off(self):
+        self.shared()
+        self.finish()
+        self.listening()
+        self.until(lambda: self.station._share)
+        now = self.ask("GET", "/v1/settings")[1]
+        self.assertFalse(now["home_clips"])
+        self.assertEqual(
+            [now["sharing"][k] for k in ("state", "clips", "problem")],
+            ["off", "off", "asked_again"],
+        )
+        self.assertFalse(self.station._birds.wants())
+        saved = json.loads((self.root / "share.json").read_text())
+        self.assertEqual(saved["station_key"], "b" * 43)  # for a later deletion
+        self.stop()  # and it stays off
+        self.start(share_url="https://127.0.0.1:9/")
+        self.until(lambda: self.station._share)
+        self.assertEqual(self.station._share.status()["state"], "off")
+
+    def test_no_listening_if_something_cannot_be_turned_off(self):
+        self.shared()
+        for name in ("share.off", "passes.json", settings.FILE):
+            with self.subTest(name), self.full(name):
+                self.assertEqual(self.act("setup-consent", setup.CONSENT)[0], 503)
+                state = self.ask("GET", "/v1/setup")[1]
+                self.assertEqual(state["step"], "consent")
+                self.assertEqual(self.act("setup-test", MIC)[0], 403)
+        self.assertEqual(self.box.opened, 1)  # only before the damage
+
+    def test_damaged_files_do_not_end_the_station(self):
+        self.start(READY)
+        self.pair()
+        self.until(lambda: self.box.opened == 1)
+        self.stop()
+        (self.root / "sighting.key").write_text("not a key")
+        self.start()
+        self.until(lambda: self.box.opened == 2)
+        self.stop()
+        settings.save(self.root, READY | {"ready": False})
+        (self.root / "passes.json").write_text("{")
+        self.start()
+        self.assertIn("#screen-", self.shown()["url"])
+        self.assertEqual(self.act("pair-owner", "Phone")[0], 204)
+
+    def test_a_damaged_card_code_is_explained(self):
+        settings.save(self.root, READY | {"ready": False})
+        (self.root / "card.code").write_text("x")
+        (self.root / "card.code").chmod(0o600)
+        with patch.object(station, "AGAIN", 0.05):
+            self.start()
+            said = self.shown()
+            self.assertEqual(said["title"], "The box cannot start")
+            self.assertIn("card.code", said["text"])
+            self.assertEqual(self.box.opened, 0)
+            (self.root / "card.code").unlink()
+            self.until(lambda: "#screen-" in self.shown().get("url", ""))
+        self.assertEqual(self.output.getvalue().count("cannot start"), 1)
+
+    def test_a_claimed_name_is_said_in_setup_and_settings(self):
+        rival = SimpleNamespace(claimed=False, close=lambda: None)
+        self.start()
+        self.station._name = rival
+        self.pair()
+        self.assertFalse(self.ask("GET", "/v1/setup")[1]["claimed"])
+        rival.claimed = True
+        self.assertTrue(self.ask("GET", "/v1/setup")[1]["claimed"])
+        self.assertTrue(self.box_says()["claimed"])
+
     def test_a_box_that_shares_is_not_erased_first(self):
         self.start(READY)
         self.pair()
@@ -378,7 +669,7 @@ class StationTests(unittest.TestCase):
         finally:
             run.kill()
         self.assertEqual((run.returncode, said), (0, ""))
-        self.assertIsNone(self.shown())
+        self.assertEqual(self.shown(), {})
 
 
 def query(name, kind=1, id=7, extra=b""):
@@ -409,6 +700,77 @@ class NameTests(unittest.TestCase):
         reply = self.answer(query(self.NAME, kind=28))
         kind = struct.unpack_from(">H", reply, 12 + len(discovery._name(self.NAME)))
         self.assertEqual(kind[0], discovery.NSEC)
+
+    def test_it_answers_only_home_networks(self):
+        sent = self.hear(
+            [(query(self.NAME), (host, discovery.PORT))
+             for host in ("8.8.8.8", "100.64.0.9", "203.0.113.7")]
+        )  # fmt: skip
+        self.assertEqual(self.replies(sent), [])
+        sent = self.hear([(query(self.NAME), ("192.168.7.9", 5353))])
+        self.assertEqual(len(self.replies(sent)), 1)
+
+    def replies(self, sent):
+        return [data for data, _ in sent if data[2] & 0x80]
+
+    def hear(self, packets):
+        """Run the real loop on these packets, without any network."""
+        sent, left = [], list(packets)
+
+        class Socket:
+            def __init__(self, *_):
+                pass
+
+            def recvfrom(self, _):
+                if left:
+                    return left.pop(0)
+                raise OSError
+
+            def sendto(self, data, to):
+                sent.append((data, to))
+
+            def __getattr__(self, name):
+                return lambda *_: None
+
+        made = SimpleNamespace(**vars(socket) | {"socket": Socket})
+        with (
+            patch.object(discovery, "socket", made),
+            patch.object(discovery, "address", lambda *_: "192.168.7.20"),
+            contextlib.redirect_stderr(io.StringIO()) as self.said,
+        ):
+            self.name = discovery.Name(self.NAME)
+            self.name._thread.join(5)
+            self.name.close()
+        return sent
+
+    def claim(self, own, kind=1):
+        data = ipaddress.ip_address(own).packed
+        record = discovery._name(self.NAME)
+        record += struct.pack(">HHIH", kind, 1, 120, len(data)) + data
+        return struct.pack(">6H", 0, 0x8400, 0, 1, 0, 0) + record
+
+    def test_another_device_with_the_name_is_noticed(self):
+        sent = self.hear([(self.claim("192.168.7.66"), ("192.168.7.66", 5353))])
+        self.assertTrue(self.name.claimed)
+        self.assertNotIn("192.168", self.said.getvalue())
+        # It asks for its own name, so another device shows itself.
+        self.assertIn((query(self.NAME, id=0), (discovery.GROUP, 5353)), sent)
+        self.hear([(self.claim("fe80::1", 28), ("192.168.7.66", 5353))])
+        self.assertTrue(self.name.claimed)
+
+    def test_its_own_answers_and_other_names_are_no_claim(self):
+        own = self.answer(query(self.NAME))
+        other = self.claim("192.168.7.66").replace(b"ab12", b"ab13")
+        self.hear(
+            [
+                (own, ("192.168.7.20", 5353)),
+                (own, ("192.168.7.1", 5353)),  # repeated by a router
+                (other, ("192.168.7.66", 5353)),
+                (self.claim("192.168.7.66")[:-3], ("192.168.7.66", 5353)),
+                (query(self.NAME), ("192.168.7.66", 5353)),
+            ]
+        )
+        self.assertFalse(self.name.claimed)
 
     def test_damaged_packets_are_ignored(self):
         good = query(self.NAME)

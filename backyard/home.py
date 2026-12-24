@@ -442,6 +442,9 @@ class Handler(BaseHTTPRequestHandler):
                 setup.state()
                 | {
                     "address": self.server.card_address,
+                    "claimed": bool(
+                        self.server.control and self.server.control.claimed
+                    ),
                     "phone": lent is not None,
                     "borrowed": lent == device["device"],
                 }
@@ -555,9 +558,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(403, "not_allowed")
         if action == "erase":
             control.may_erase()
-            passes.renew_card(nonce, erase=True)
-            self.renewed = ("", 0)
-            return control.erase()
+            try:
+                passes.renew_card(nonce, control.note_erase)
+                self.renewed = ("", 0)
+            finally:
+                control.erase()  # goes on if the note was saved, whatever failed
+            return None
         if action == "setup-again":
             return control.again()
         if action == "listening":

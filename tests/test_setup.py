@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -111,6 +112,77 @@ class SetupTests(Temporary):
         self.assertFalse(self.s._tester.is_alive())
         self.refused(403, "not_allowed", "setup-test", MIC)
         self.assertEqual(self.box.opened, 1)
+
+    def endless(self, seen):
+        """A recorder that never stops by itself."""
+
+        def hear(device, seconds):
+            try:
+                while True:
+                    time.sleep(0.01)
+                    yield 0.5
+            finally:
+                seen.append("closed")
+
+        return patch.object(self.box, "hear", hear)
+
+    def test_a_test_ends_by_itself(self):
+        self.answers("setup-test")
+        seen = []
+        with self.endless(seen), patch.object(setup, "TEST", 0.3):
+            self.s.act("setup-test", MIC)
+            self.until(lambda: seen, 3)
+            self.until(lambda: self.s.state()["test"]["state"] == "done")
+
+    def test_a_test_ends_with_setup(self):
+        self.answers("setup-test")
+        seen = []
+        with self.endless(seen):
+            self.s.act("setup-test", MIC)
+            self.until(lambda: self.s.state()["test"]["heard"])
+            start = time.monotonic()
+            self.s.close()
+        self.assertEqual(seen, ["closed"])
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_one_download_at_a_time(self):
+        self.answers("setup-model")
+        begun, go = [], threading.Event()
+        self.addCleanup(go.set)
+
+        def fetch(progress):
+            begun.append(1)
+            go.wait(5)
+
+        with patch.object(self.box, "fetch", fetch):
+            for _ in range(5):
+                self.s.act("setup-model", setup.TERMS)
+            self.until(lambda: begun)
+            time.sleep(0.1)
+            self.assertEqual(len(begun), 1)
+            go.set()
+            self.until(lambda: self.s.state()["model"]["state"] == "ready")
+
+    def test_it_cannot_finish_before_every_step(self):
+        for last in ("setup-place", "setup-zone", "setup-test", "setup-microphone"):
+            self.answers(last)
+            if last in ("setup-test", "setup-microphone"):
+                self.until(lambda: self.s.state()["model"]["state"] == "ready")
+            for how in ("home", "no-home"):
+                self.refused(403, "not_allowed", "setup-finish", how)
+        # And with the model here, each of the other answers is still needed.
+        self.answers()
+        whole = dict(self.s._saved)
+        for name in ("consent", "terms", "zone", "latitude", "device"):
+            with self.subTest(name):
+                self.s._saved = {k: v for k, v in whole.items() if k != name}
+                self.refused(403, "not_allowed", "setup-finish", "home")
+        self.assertFalse(self.s.finished.is_set())
+
+    def test_a_new_consent_drops_older_choices(self):
+        self.start({"v": 1, "clips": True, "weather": True, "bats": True})
+        self.s.act("setup-consent", setup.CONSENT)
+        self.assertEqual(settings.load(self.root).keys(), {"v", "consent"})
 
     def test_a_test_says_what_it_heard(self):
         self.answers("setup-test")
@@ -324,6 +396,41 @@ class CardTests(Temporary):
 
 
 class DownloadTests(Temporary):
+    def test_two_downloads_wait_for_each_other(self):
+        import hashlib
+        import io
+
+        data, live, most, failed = b"x" * 10, [], [], []
+
+        class Slow(io.BytesIO):
+            def read(self, size=-1):
+                live.append(1)
+                most.append(len(live))
+                time.sleep(0.1)
+                live.pop()
+                return super().read(4)
+
+        files = {"a": ("https://models.test/", hashlib.sha256(data).hexdigest(), 10)}
+
+        def fetch():
+            try:
+                models.fetch(lambda *_: None)
+            except Exception as exc:
+                failed.append(exc)
+
+        with (
+            patch.object(models, "DATA", self.root),
+            patch.object(models, "FILES", files),
+            patch.object(models, "urlopen", lambda url, timeout: Slow(data)),
+        ):
+            both = [threading.Thread(target=fetch) for _ in range(2)]
+            for one in both:
+                one.start()
+                time.sleep(0.05)
+            for one in both:
+                one.join(10)
+        self.assertEqual((failed, max(most)), ([], 1))
+
     def test_tell_how_far_it_is_and_clean_up_after_a_power_cut(self):
         import hashlib
         import io

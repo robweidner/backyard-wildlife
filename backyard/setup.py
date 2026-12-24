@@ -19,9 +19,10 @@ from . import settings
 from .passes import Refusal
 from .places import Places
 
-CONSENT = "2026-12-draft-1"  # the version of the consent text in web/view/setup.js
+CONSENT = "2026-12-draft-2"  # the version of the consent text in web/view/setup.js
 TERMS = "2026-12-draft-1"  # the same for the bird model's terms
 TEST = 12  # seconds
+OFF = ("clips", "weather", "bats")  # the consent text says nothing of these
 HEARD = 0.02  # a peak that a clap or a voice nearby easily passes
 tick = time.monotonic
 
@@ -31,8 +32,68 @@ def loudness(peak):
     return round(max(0, min(100, 100 + 32 * math.log10(max(peak, 1e-6)))))
 
 
+class Download:
+    """The bird model on its way here. The whole program shares one of these."""
+
+    def __init__(self, hardware):
+        self._hardware, self._lock = hardware, threading.Lock()
+        self._now = {"state": "none", "done": 0, "problem": None}
+
+    def state(self):
+        with self._lock:
+            return self._now | {"total": self._hardware.size}
+
+    def start(self, again=False):
+        """Do nothing while it runs, or when it is done unless `again` is true."""
+        with self._lock:
+            busy = ("working",) if again else ("working", "ready")
+            if self._now["state"] in busy:
+                return
+            self._now = {"state": "working", "done": 0, "problem": None}
+        threading.Thread(target=self._run, daemon=True, name="model").start()
+
+    def _run(self):
+        def progress(done, checking):
+            with self._lock:
+                self._now |= {"done": done, "checking": checking}
+
+        problem = None
+        try:
+            if not self._hardware.space():
+                problem = "space"
+            else:
+                self._hardware.fetch(progress)
+        except ValueError:
+            problem = "damaged"
+        except OSError as exc:
+            problem = "space" if exc.errno == errno.ENOSPC else "offline"
+        except Exception as exc:
+            print(f"The bird model failed ({type(exc).__name__})", file=sys.stderr)
+            problem = "damaged"
+        with self._lock:
+            self._now = {
+                "state": "failed" if problem else "ready",
+                "done": self._now["done"] if problem else self._hardware.size,
+                "problem": problem,
+            }
+
+
 class Setup:
-    def __init__(self, folder, hardware, saved, damaged=False):
+    """`turn_off` ends what the consent text rules out, or raises. `leave` ends every
+    pass. `paused` also knows of a pause that could not be saved."""
+
+    def __init__(
+        self,
+        folder,
+        hardware,
+        saved,
+        damaged=False,
+        *,
+        model=None,
+        paused=None,
+        turn_off=lambda: None,
+        leave=lambda: None,
+    ):
         self._folder, self._hardware = folder, hardware
         self._saved = {} if damaged else dict(saved)
         self.damaged = damaged
@@ -44,9 +105,11 @@ class Setup:
         self._test = {"state": "off", "level": 0, "heard": False, "left_s": 0}
         self._tested = set()
         self._tester = None
-        self._model = {"state": "none", "done": 0, "problem": None}
+        self._paused = paused or (folder / "PAUSE").exists
+        self._turn_off, self._leave = turn_off, leave
+        self._model = model or Download(hardware)
         if "terms" in self._saved:
-            self._fetch()
+            self._model.start(again=True)
 
     # What the page sees.
 
@@ -88,13 +151,14 @@ class Setup:
                 "clock": clock,
                 "screen": screen,
                 "damaged": self.damaged,
-                "paused": (self._folder / "PAUSE").exists(),
+                "paused": self._paused(),
+                "agreed": "consent" in saved,
                 "name": saved.get("name", "My backyard"),
                 "place": self._place(),
                 "zone": saved.get("zone"),
                 "consent": CONSENT,
                 "terms": TERMS,
-                "model": self._model | {"total": self._hardware.size},
+                "model": self._model.state(),
                 "microphones": [{"device": d, "label": n} for d, n in listed],
                 "microphone": saved.get("device"),
                 "test": dict(self._test),
@@ -137,7 +201,11 @@ class Setup:
             raise Refusal(400, "bad_request")
         if not self._hardware.clock():  # the entry needs a true date
             raise Refusal(503, "clock")
-        self._save(consent=settings.agreed(arg))
+        with self._lock:
+            # Until everything else is off, no earlier agreement counts either.
+            self._saved = {k: v for k, v in self._saved.items() if k != "consent"}
+            self._turn_off()
+            self._save(**dict.fromkeys(OFF), consent=settings.agreed(arg))
 
     def _settle(self, arg):
         spot = re.fullmatch(r"(-?\d{1,2}(?:\.\d{1,6})?),(-?\d{1,3}(?:\.\d{1,6})?)", arg)
@@ -151,40 +219,7 @@ class Setup:
             raise Refusal(400, "bad_request")
         if "terms" not in self._saved:
             self._save(terms=settings.agreed(arg))
-        self._fetch()
-
-    def _fetch(self):
-        with self._lock:
-            if self._model["state"] in ("working", "ready"):
-                return
-            self._model = {"state": "working", "done": 0, "problem": None}
-        threading.Thread(target=self._download, daemon=True, name="model").start()
-
-    def _download(self):
-        def progress(done, checking):
-            with self._lock:
-                self._model |= {"done": done, "checking": checking}
-
-        problem = None
-        try:
-            if not self._hardware.space():
-                problem = "space"
-            else:
-                self._hardware.fetch(progress)
-        except ValueError:
-            problem = "damaged"
-        except OSError as exc:
-            problem = "space" if exc.errno == errno.ENOSPC else "offline"
-        except Exception as exc:
-            print(f"The bird model failed ({type(exc).__name__})", file=sys.stderr)
-            problem = "damaged"
-        with self._lock:
-            state = "failed" if problem else "ready"
-            self._model = {
-                "state": state,
-                "done": self._model["done"] if problem else self._hardware.size,
-                "problem": problem,
-            }
+        self._model.start()
 
     def _attached(self, device):
         if device not in dict(self._hardware.microphones()):
@@ -193,7 +228,7 @@ class Setup:
     def _start_test(self, device):
         self._attached(device)
         with self._lock:
-            if (self._folder / "PAUSE").exists() or self._closed.is_set():
+            if self._paused() or self._closed.is_set():
                 raise Refusal(403, "not_allowed")
             if self._tester and self._tester.is_alive():
                 raise Refusal(429, "slow_down", 1)
@@ -242,8 +277,10 @@ class Setup:
         if arg not in ("home", "no-home"):
             raise Refusal(400, "bad_request")
         with self._lock:
-            if self.step() != "finish" or self._model["state"] != "ready":
+            if self.step() != "finish" or self._model.state()["state"] != "ready":
                 raise Refusal(403, "not_allowed")
+            if arg == "no-home":
+                self._leave()  # first, so no pass outlives this answer
             self._save(home=arg == "home", ready=True)
             self.finished.set()
 

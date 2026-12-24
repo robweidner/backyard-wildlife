@@ -4,6 +4,8 @@ import { ask, el, field, Refused } from "./view.js";
 import { hex, hmac } from "./sha256.js";
 
 export const SCREEN = "The box's own screen"; // its label while setup lasts
+export const CLAIMED =
+  "Warning: another device on your Wi-Fi also answers to this box's name. It may be trying to get your card code. Do not scan the card or type its code until you know what that device is. If you already did, make a new card code in Settings.";
 const STEPS = ["consent", "place", "model", "microphone", "finish"];
 const LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -101,6 +103,7 @@ export function setUp(tools, own) {
     screen(
       el("p", { class: "steps" }, `Step ${step + 1} of ${STEPS.length}`),
       el("h1", {}, title),
+      state.claimed ? el("p", { class: "why", role: "alert" }, CLAIMED) : null,
       state.damaged ? el("p", { class: "why" }, "The box could not read its earlier settings, so it asks for them again.") : null,
       ...parts,
       error,
@@ -132,7 +135,7 @@ export function setUp(tools, own) {
             "Its microphone is on all day and all night. It hears everything nearby, including people talking.",
             "It checks three seconds of sound at a time for birds, and then drops the sound. It saves no recordings.",
             "It keeps a list of the birds it matched, with the time of each. It also notes sounds that may be dogs or squirrels.",
-            "Nothing it hears leaves your home.",
+            "Nothing it hears leaves your home. The box uses the internet to get the bird model and the correct time.",
           ),
         ),
         el(
@@ -141,7 +144,8 @@ export function setUp(tools, own) {
           el("h2", {}, "Does everyone at home agree?"),
           el("p", {}, "Ask the people who live here first. Tell visitors and people who work here too. Point the microphone at the yard, away from places where people talk, and away from the neighbors."),
           el("p", {}, "Do not use the box to listen to people."),
-          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings."),
+          el("p", {}, "The microphone stays off until you test it in a later step. You can stop it at any time: unplug the box, or pause it in Settings with the code from your card."),
+          state.agreed || state.damaged ? el("p", { class: "why" }, "Agreeing here again turns off sharing outside your home and sound on phones. You can turn them on again later in Settings.") : null,
           clock,
           act("Everyone here agrees", () => answer("setup-consent", state.consent), "main"),
         ),
@@ -326,7 +330,7 @@ export function setUp(tools, own) {
           el("h2", {}, "Watch on phones and tablets?"),
           el("p", {}, "Phones and tablets that you connect can see the birds while they are on your home Wi-Fi. Without this, only a screen on the box shows them. You can turn it off later in Settings."),
           el("p", {}, "The box does not encrypt this. Someone already on your Wi-Fi with the right tools could read the list of birds."),
-          el("p", {}, "Bird sounds on phones and sharing outside your home are off. You find both later in Settings."),
+          el("p", {}, "Bird sounds on phones and sharing outside your home are separate choices. You find both later in Settings."),
         ),
         state.borrowed ? el("p", { class: "why" }, "First, go to the box's screen and tap “Show the card code”. Take a photo of it. You need it later to change anything.") : null,
         own ? cardButton() : null,
@@ -410,12 +414,14 @@ export function setUp(tools, own) {
   /** The box's own screen while a phone does the work. */
   function waiting() {
     const hereNow = el("button", { type: "button", onclick: () => ((here = true), draw()) }, "Go on here instead");
+    const warning = state.claimed ? el("p", { class: "why", role: "alert" }, CLAIMED) : null;
     if (state.phone) {
-      screen(el("h1", {}, "Setup goes on on your phone"), cardButton(), hereNow);
+      screen(el("h1", {}, "Setup goes on on your phone"), warning, cardButton(), hereNow);
       return;
     }
     screen(
       el("h1", {}, "Scan this with your phone"),
+      warning,
       el("p", {}, "The phone must be on the same Wi-Fi as the box. The code works for one phone, for ten minutes."),
       qr(state.address + "#" + phone.code),
       phone.address ? el("p", {}, "If that does not open, type this address on the phone:") : null,
@@ -479,7 +485,7 @@ export function setUp(tools, own) {
       state = await json("GET", "/v1/setup");
       if (stopped) return;
       misses = 0;
-      const moved = !before || ["step", "phone"].some((key) => before[key] !== state[key]);
+      const moved = !before || ["step", "phone", "claimed"].some((key) => before[key] !== state[key]);
       const other = JSON.stringify(before?.place) !== JSON.stringify(state.place);
       const lending = phone && !here && !state.phone && !document.querySelector(".qr");
       if (moved || other || lending || (chosen ?? state.step) !== drawn) draw();

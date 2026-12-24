@@ -10,6 +10,7 @@ temporary folder that is removed at the end.
 """
 
 import argparse
+import errno
 import ipaddress
 import json
 import os
@@ -19,8 +20,9 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
-from backyard import card, home
+from backyard import card, home, passes, settings, station
 from backyard.simulate import Pretend
 from backyard.station import SHOWN, Station
 
@@ -32,8 +34,20 @@ HELP = """Words you can type here:
   offline, online  break the pretend internet, or repair it
   late, ontime     the clock is not set yet, or is right
   screen, noscreen attach a pretend screen, or remove it
+  full, free       the memory card takes no changes, or takes them again
+  rival            another device answers to the box's name
   restart          a power cut
   end              finish and delete everything"""
+
+
+WRITERS = {m: m.write_private for m in (passes, settings, station)}
+
+
+def refuse(path, data):
+    """A memory card that is full. Removing something still works."""
+    if data is not None:
+        raise OSError(errno.ENOSPC, "No space left")
+    path.unlink(missing_ok=True)
 
 
 def at_home(host):
@@ -89,6 +103,11 @@ class Box:
             c.time_known = word == "ontime"
         elif word in ("screen", "noscreen"):
             c.has_screen = word == "screen"
+        elif word in ("full", "free"):
+            for module, write in WRITERS.items():
+                module.write_private = refuse if word == "full" else write
+        elif word == "rival":
+            self.station._name = SimpleNamespace(claimed=True, close=lambda: None)
         elif word == "restart":
             self.stop()
             self.start()
@@ -119,7 +138,10 @@ def run(args):
                 if not box.thread.is_alive():
                     raise SystemExit("The pretend box did not start")
             code = (folder / "card.code").read_text()
-            screen = json.loads(shown.read_text())["url"]
+            first = json.loads(shown.read_text())
+            if "url" not in first:
+                raise SystemExit("The pretend box cannot start. Is another one open?")
+            screen = first["url"]
             address = f"http://127.0.0.1:{port}/"
             extra = ""
             if args.lan:

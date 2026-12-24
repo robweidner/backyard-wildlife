@@ -6,6 +6,7 @@ household's consent, while the clock is right and nobody has paused the station.
 """
 
 import json
+import socket
 import sys
 import threading
 import time
@@ -13,10 +14,10 @@ from argparse import Namespace
 
 from . import home, settings
 from .discovery import announce
-from .passes import Refusal
+from .passes import Damaged, Passes, Refusal
 from .server import WEB, Display
-from .setup import Setup
-from .sightings import Sightings, write_private
+from .setup import Download, Setup
+from .sightings import Sightings, read_private, write_private
 
 NAME = "My backyard"
 SHOWN = "screen.json"  # what the attached screen should show, for backyard.screen
@@ -30,6 +31,8 @@ PERSONAL = (  # everything an owner made, but not the bird model
     "history.damaged",
     "sound.json",
     "sighting.key",
+    "sighting.damaged",
+    "passes.damaged",
     "share.json",
     "share.off",
     "PAUSE",
@@ -38,16 +41,27 @@ PERSONAL = (  # everything an owner made, but not the bird model
 WAITS = (5, 10, 20, 40)  # seconds before each new try
 STEADY = 600  # a run this long starts the count again
 LOOK = 2
+SAVE = 10  # seconds between tries to save something the card refused
+AGAIN = 10  # seconds between tries to start at all
+UNSAVED = " The box could not save this yet. If it restarts now, it listens again."
+STUCK = (
+    "It tries again by itself. If this message stays, unplug the box, wait ten "
+    "seconds, and plug it in again. If it returns, the memory card may be damaged."
+)
+NO_CARD = (
+    "The file with the card code is damaged, so nobody can set the box up. Delete "
+    "card.code in the station's folder and restart the box. It then makes a new card."
+)
 
 
 class Quiet:
     """Stands in for the PAUSE file, and also ends a run for a change."""
 
-    def __init__(self, path, change):
-        self._path, self._change = path, change
+    def __init__(self, paused, change):
+        self._paused, self._change = paused, change
 
     def exists(self):
-        return self._change.is_set() or self._path.exists()
+        return self._change.is_set() or self._paused()
 
 
 class Station:
@@ -66,7 +80,38 @@ class Station:
         self._gate = threading.RLock()
         self._door = self._name = self._share = None
         self._birds = self._setup = None
-        self._shown = self.problem = None
+        self._shown = self._sign = self._ear = self._fault = None
+        self._model = Download(hardware)
+        # What already holds in memory while the card does not have it: name to action.
+        self._unsaved, self._wanted = {}, {}
+        self._saving = threading.RLock()
+
+    # Things that must stop at once, also when the memory card takes no changes.
+
+    def paused(self):
+        return "pause" in self._unsaved or self.pause.exists()
+
+    def _hold(self, name, save):
+        with self._saving:
+            self._unsaved[name] = save
+            self._save_again()
+
+    def _save_again(self):
+        with self._saving:
+            for name, save in list(self._unsaved.items()):
+                try:
+                    save()
+                except (OSError, ValueError, Refusal):
+                    continue
+                self._unsaved.pop(name, None)
+
+    def _keep_saving(self):
+        while not self._end.wait(SAVE):
+            self._save_again()
+
+    def _told(self):
+        """For the page that asked: whether it still has to be saved."""
+        return {"unsaved": True} if {"pause", "home"} & {*self._unsaved} else None
 
     # The home door, open to the network only during setup or by choice.
 
@@ -95,7 +140,11 @@ class Station:
     def _later(self, wide):
         """Move the door after the page that asked has its answer."""
 
-        timer = threading.Timer(1, self._try, ("The home page", self._open, wide))
+        def move():
+            if wide or not self._setup:  # a phone may have started setup again
+                self._try("The home page", self._open, wide)
+
+        timer = threading.Timer(1, move)
         timer.daemon = True
         timer.start()
 
@@ -105,39 +154,69 @@ class Station:
         try:
             return action(*args)
         except Exception as exc:
-            print(f"{what} is unavailable ({type(exc).__name__})", file=sys.stderr)
+            why = exc if isinstance(exc, Damaged) else type(exc).__name__
+            print(f"{what} is unavailable ({why})", file=sys.stderr)
             return None
 
     # What the attached screen shows. The address goes only into a private file.
 
     def _show(self, **value):
-        if value != self._shown:
-            write_private(self.folder / SHOWN, json.dumps({"v": 1} | value).encode())
-            self._shown = value
+        if value == self._shown:
+            return
+        self._shown = value
+        data = json.dumps({"v": 1} | value).encode()
+        # A message that cannot be written must not stop the station.
+        self._hold("screen", lambda: write_private(self.folder / SHOWN, data))
 
     def _say(self, title, text):
         self._show(title=title, text=text, settings=f"http://127.0.0.1:{self.port}/")
 
     # Called by the home door, after the card code was proved.
 
+    @property
+    def claimed(self):
+        """Whether another device answers to this station's name."""
+        name = self._name
+        return bool(name and name.claimed)
+
+    @property
+    def problem(self):
+        """What is wrong with listening, until sound arrives again."""
+        fault, ear = self._fault, self._ear
+        return fault[0] if fault and ear and ear.fresh == fault[1] else None
+
     def status(self):
         return {
-            "listening": not self.pause.exists(),
+            "listening": not self.paused(),
+            "unsaved": bool(self._told()),
+            "claimed": self.claimed,
             "problem": self.problem,
             "screen": self.hardware.screen(),
             "address": self._door.door.card_address,
         }
 
     def viewing(self, on):
-        self._keep(home=on)
+        if self._setup:  # its last step asks this
+            raise Refusal(403, "not_allowed")
+        with self._saving:
+            if on:
+                self._keep(home=True)
+            else:
+                self._wanted["home"] = False
+                self._hold("home", self._keep)
         self._later(on)
+        return self._told()
 
     def listen(self, on):
-        if on:
-            self.pause.unlink(missing_ok=True)
-            self._retry.set()
-        else:
-            write_private(self.pause, b"")
+        with self._saving:
+            if on:
+                if self.pause.exists():
+                    self.pause.unlink()
+                self._unsaved.pop("pause", None)
+                self._retry.set()
+            else:
+                self._hold("pause", lambda: write_private(self.pause, b""))
+        return self._told()
 
     def again(self):
         self._keep(ready=False)
@@ -148,11 +227,14 @@ class Station:
         self._retry.set()
 
     def _keep(self, **changes):
-        try:
-            saved = settings.load(self.folder)
-        except settings.Damaged:
-            raise Refusal(503, "unavailable") from None
-        settings.save(self.folder, saved | changes)
+        with self._saving:
+            try:
+                saved = settings.load(self.folder)
+            except settings.Damaged:
+                raise Refusal(503, "unavailable") from None
+            settings.save(self.folder, saved | self._wanted | changes)
+            self._wanted = {}
+            self._unsaved.pop("home", None)
 
     def may_erase(self):
         """An erased station can no longer ask the cloud to delete anything."""
@@ -165,63 +247,148 @@ class Station:
         ):
             raise Refusal(403, "not_allowed")
 
+    def note_erase(self, card):
+        """Save the wish and the new card code before anything else changes."""
+        write_private(self.folder / ERASE, card.encode())
+
     def erase(self):
-        write_private(self.folder / ERASE, b"")
-        self._turn()
+        if (self.folder / ERASE).exists():
+            self._turn()
 
     def _wipe(self):
         """Also at start, in case the power went off halfway."""
-        if (self.folder / ERASE).exists():
-            for name in PERSONAL:
-                (self.folder / name).unlink(missing_ok=True)
-            if (self.folder / BROWSER).exists():  # its own program empties it
-                write_private(self.folder / WIPE, b"")
-            write_private(self.folder / ERASE, None)
-            self._shown = None
+        if not (self.folder / ERASE).exists():
+            return
+        card = read_private(self.folder / ERASE, 64).decode("ascii", "replace")
+        with self._saving:
+            self._unsaved, self._wanted, self._shown = {}, {}, None
+        for name in PERSONAL:
+            (self.folder / name).unlink(missing_ok=True)
+        if (self.folder / BROWSER).exists():  # its own program empties it
+            write_private(self.folder / WIPE, b"")
+        with self._gate:
+            door = self._door and self._door.door
+            (door.passes if door else Passes(self.folder)).empty(card)
+        write_private(self.folder / ERASE, None)
 
     # The two halves of its life.
 
     def run(self):
+        threading.Thread(target=self._keep_saving, daemon=True, name="save").start()
+        said = None
         try:
             while not self._end.is_set():
                 self._change.clear()
-                self._wipe()
                 try:
-                    saved, damaged = settings.load(self.folder), False
-                except settings.Damaged as exc:
-                    print(exc, file=sys.stderr)
-                    saved, damaged = {}, True
-                if saved.get("ready") and settings.missing(saved) is None:
-                    self._listen(saved)
-                else:
-                    self._set_up(saved, damaged)
+                    self._live()
+                    said = None
+                except (OSError, ValueError) as exc:
+                    # Nothing listens now. Say why and try again, instead of ending
+                    # without a word at every start.
+                    if said != str(exc):
+                        said = str(exc)
+                        print(f"The station cannot start: {exc}", file=sys.stderr)
+                    self._stuck(NO_CARD if isinstance(exc, Damaged) else STUCK)
         finally:
             self.stop()
             with self._gate:
                 self._shut()
-            (self.folder / SHOWN).unlink(missing_ok=True)
+            if self._sign:
+                self._sign.close()
+            self._save_again()  # one last try
+            try:
+                (self.folder / SHOWN).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _live(self):
+        self._wipe()
+        try:
+            saved, damaged = settings.load(self.folder), False
+        except settings.Damaged as exc:
+            print(exc, file=sys.stderr)
+            saved, damaged = {}, True
+        saved |= self._wanted
+        if saved.get("ready") and settings.missing(saved) is None:
+            self._listen(saved)
+        else:
+            self._set_up(saved, damaged)
+
+    def _stuck(self, text):
+        # The screen's program looks for something behind the message. The home
+        # page may be what is missing, so this stands in for it.
+        if self._sign is None:
+            self._sign = socket.create_server(("127.0.0.1", 0))
+        port = self._sign.getsockname()[1]
+        self._show(title="The box cannot start", text=text, sign=port)
+        self._change.wait(AGAIN)
 
     def stop(self):
         self._end.set()
         self._turn()
 
     def _set_up(self, saved, damaged):
-        self._setup = setup = Setup(self.folder, self.hardware, saved, damaged)
+        self._open(True)
+        if not self._door:  # it is ending
+            return
+        with self._saving:  # setup asks about phones again
+            self._unsaved.pop("home", None)
+            self._wanted = {}
+        self._setup = setup = Setup(
+            self.folder,
+            self.hardware,
+            saved,
+            damaged,
+            model=self._model,
+            paused=self.paused,
+            turn_off=self._turn_off,
+            leave=lambda: self._passes().end_setup(False),
+        )
         try:
-            self._open(True)
-            door = self._door.door
-            door.setup = setup
-            card = door.passes.card
+            with self._gate:
+                self._door.door.setup = setup
+            card = self._passes().card
             self._show(url=f"http://127.0.0.1:{self.port}/#screen-{card}")
             while not (setup.finished.is_set() or self._change.wait(0.2)):
                 pass
             if setup.finished.is_set():
-                door.passes.end_setup(settings.load(self.folder)["home"])
+                home = settings.load(self.folder)["home"]
+                self._try("Ending setup", self._passes().end_setup, home)
         finally:
             setup.close()
             self._setup = None
             if self._door:
                 self._door.door.setup = None
+
+    def _passes(self):
+        with self._gate:  # the door may move and then reads them again
+            return self._door.door.passes
+
+    def _turn_off(self):
+        """The household is asked again, so nothing it chose before goes on."""
+        from .share import keep_off
+
+        keep_off(self.folder)
+        self._passes().choose("home_clips", False)
+
+    def _sightings(self, name):
+        def make():
+            return Sightings(
+                self.folder,
+                self.names,
+                name,
+                app=self.app,
+                model=self.hardware.model,
+                paused=self.paused,
+                clock_ok=self.hardware.clock,
+            )
+
+        try:
+            return make()
+        except ValueError:  # it only numbers the sightings, so a new one will do
+            key = self.folder / "sighting.key"
+            key.replace(key.with_suffix(".damaged"))
+            return make()
 
     def _make(self, saved):
         args = Namespace(
@@ -230,22 +397,14 @@ class Station:
             threads=self.threads,
             timing=False,
         )
-        birds = Sightings(
-            self.folder,
-            self.names,
-            saved.get("name", NAME),
-            app=self.app,
-            model=self.hardware.model,
-            paused=self.pause.exists,
-            clock_ok=self.hardware.clock,
-        )
+        birds = self._sightings(saved.get("name", NAME))
         try:
             listener = self.hardware.listener(args, self.names, self.folder, birds)
         except (ValueError, KeyError, TypeError):  # a power cut can damage the log
             log = self.folder / "history.json"
             log.replace(log.with_suffix(".damaged"))
             listener = self.hardware.listener(args, self.names, self.folder, birds)
-        listener.pause = Quiet(self.pause, self._change)
+        listener.pause = Quiet(self.paused, self._change)
         return birds, listener
 
     def _start_share(self):
@@ -258,6 +417,7 @@ class Station:
     def _listen(self, saved):
         settings.use_zone(saved)
         self._birds, listener = self._make(saved)
+        self._ear = listener
         if self.share_url:
             self._share = self._try("Sharing", self._start_share)
         config = {
@@ -284,7 +444,7 @@ class Station:
                 display.shutdown()
                 if self._share:
                     self._share.close()
-                self._share = self._birds = self.problem = None
+                self._share = self._birds = self._ear = self._fault = None
                 if self._door:
                     self._door.door.attach(None)
 
@@ -292,11 +452,10 @@ class Station:
         failures = 0
         while not self._change.is_set():
             self._retry.clear()
-            if self.pause.exists():
-                self._say(
-                    "Listening is paused",
-                    "The microphone is off. Turn listening on again in Settings.",
-                )
+            if self.paused():
+                text = "The microphone is off. Turn listening on again in Settings."
+                held = "pause" in self._unsaved
+                self._say("Listening is paused", text + (UNSAVED if held else ""))
                 self._change.wait(LOOK)
                 continue
             if not self.hardware.clock():
@@ -311,7 +470,7 @@ class Station:
             started = time.monotonic()
             try:
                 listener.run()
-                self.problem = None
+                self._fault = None
                 continue
             except Exception as exc:
                 print(
@@ -319,7 +478,8 @@ class Station:
                 )
             failures = 1 if time.monotonic() - started >= STEADY else failures + 1
             gone = saved["device"] not in dict(self.hardware.microphones())
-            self.problem = "microphone" if gone else "listening"
+            kind = "microphone" if gone else "listening"
+            self._fault = kind, listener.fresh
             if failures > len(self.waits):
                 self._give_up(saved["device"], gone)
                 failures = 0

@@ -43,6 +43,19 @@ There is nothing to switch. Plug in a screen and it shows the station within a f
 
 The screen shows a message when the box is starting, checking the time, paused, or missing its microphone.
 
+### What the screen's browser may reach
+
+The browser gets no way out of the box. It runs without its own updates, sync, reports and background requests. What it still tries goes to a proxy that is not there, and it can look up no names. **So links to other websites do not open on the attached screen,** such as those in the bird guide. Open them on another device.
+
+What remains:
+
+- It tries to reach `www.google.com`, and no connection leaves the box. This was measured for 50 seconds with Chromium on a desktop computer. A Raspberry Pi's own Chromium was not measured, and its package may add other options.
+- The rest of Raspberry Pi OS is not covered. It asks for the time and may look for its own updates.
+
+### To check on a Raspberry Pi
+
+The screen's service is not in the `input` group, because that group can read every keyboard. A keyboard and a touchscreen should reach `cage` through `systemd-logind`. **Check on a Pi 4 and a Pi 5, without a desktop, that the screen starts and that a touch, a mouse and a keyboard work.** If they do not, find out why before you add the group again.
+
 ## Pause, stop and remove
 
 | To do this | Do that |
@@ -60,5 +73,6 @@ To delete the household's data as well, choose **Erase this box** in Settings be
 
 - **The microphone is unplugged or fails.** The station tries again after 5, 10, 20 and 40 seconds. Then it stops trying, says so on the screen and in Settings, and goes on when the microphone is back or someone turns listening on again.
 - **The program ends unexpectedly.** The system starts it again after 5 seconds. After five failures in ten minutes it stays off until the next power-on, and the screen says that the box is not running.
+- **A file is damaged or the memory card is full.** The station goes on where it can. If it cannot start, it says why on the screen and in the log, and tries again every 10 seconds. The microphone is off in that time. [Setting up a box](setup.md#when-something-is-damaged-or-full) lists the cases.
 - **The browser ends.** It starts again after 2 seconds, then waits up to 30 seconds between tries.
 - **The time is unknown.** A Raspberry Pi learns the time from the internet after each start. Until then the station waits, records nothing and says so.

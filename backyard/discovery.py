@@ -3,6 +3,10 @@
 Phones ask for such names with multicast DNS (RFC 6762). Raspberry Pi OS already
 answers for its host name, but the name on the printed card belongs to one station
 and must work without changing the system. It runs only while the home door is open.
+
+Any device on the network can claim the name too, and a phone may believe it. The
+station asks for its own name now and then and remembers another answer, so it can
+warn. It cannot see an answer that was sent to one phone only.
 """
 
 import ipaddress
@@ -15,9 +19,10 @@ import time
 from .home import NETWORKS, address
 
 GROUP, PORT = "224.0.0.251", 5353
-A, NSEC, ANY, IN = 1, 47, 255, 1
+A, AAAA, NSEC, ANY, IN = 1, 28, 47, 255, 1
 FLUSH = 0x8000  # this station is the only one with the name
 LIFE = 120
+ASK = 60  # seconds between questions for its own name
 
 
 def _name(name):
@@ -25,31 +30,56 @@ def _name(name):
     return b"".join(bytes([len(p)]) + p.encode() for p in parts) + b"\0"
 
 
+def _read(packet, at):
+    """The name at this place, and where it ends. Compressed names are followed."""
+    labels, end, jumps = [], None, 0
+    while size := packet[at]:
+        if size >= 0xC0:
+            end = at + 2 if end is None else end
+            at = struct.unpack_from(">H", packet, at)[0] & 0x3FFF
+            jumps += 1
+        else:
+            labels.append(packet[at + 1 : at + 1 + size])
+            at += size + 1
+        if jumps > 8 or len(labels) > 16:
+            raise IndexError("Not a usable name")
+    return b".".join(labels).lower(), at + 1 if end is None else end
+
+
 def _questions(packet):
-    """The (name, type) pairs a query asks for. Compressed names are followed."""
+    """The (name, type) pairs a query asks for."""
     flags, count = struct.unpack_from(">HH", packet, 2)
     if flags & 0x8000 or count > 32:
         return
     at = 12
     for _ in range(count):
-        labels, here, jumps = [], at, 0
-        while size := packet[here]:
-            if size >= 0xC0:
-                at = max(at, here + 2) if not jumps else at
-                here = struct.unpack_from(">H", packet, here)[0] & 0x3FFF
-                jumps += 1
-                if jumps > 8:
-                    return
-                continue
-            labels.append(packet[here + 1 : here + 1 + size])
-            here += size + 1
-            if len(labels) > 16:
-                return
-        if not jumps:
-            at = here + 1
+        name, at = _read(packet, at)
         kind, _ = struct.unpack_from(">HH", packet, at)
         at += 4
-        yield b".".join(labels).lower(), kind
+        yield name, kind
+
+
+def claims(packet, name):
+    """The addresses that a reply gives for this name."""
+    found = []
+    try:
+        flags, questions, *records = struct.unpack_from(">5H", packet, 2)
+        if not flags & 0x8000 or questions > 32:
+            return found
+        at = 12
+        for _ in range(questions):
+            at = _read(packet, at)[1] + 4
+        for _ in range(min(sum(records), 64)):
+            given, at = _read(packet, at)
+            kind, _, _, size = struct.unpack_from(">HHIH", packet, at)
+            at += 10
+            data = packet[at : at + size]
+            at += size
+            if given == name.encode() and (kind, len(data)) in ((A, 4), (AAAA, 16)):
+                found.append(str(ipaddress.ip_address(data)))
+    except (IndexError, struct.error):
+        pass  # what was read before the damage still counts
+    return found
 
 
 def answer(packet, name, own, once=False):
@@ -81,6 +111,8 @@ def answer(packet, name, own, once=False):
 class Name:
     def __init__(self, name):
         self._name, self._joined = name, set()
+        self._own = set()  # every address this station has had
+        self.claimed = False  # another device answered for the name
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # The system's own service listens on the same port.
@@ -106,13 +138,33 @@ class Name:
         except OSError:
             pass  # still joined through an earlier address
         self._joined = {own}
+        self._own.add(own)
+
+    def _ask(self):
+        """Another device that wants the name will probably answer this too."""
+        head = struct.pack(">6H", 0, 0, 1, 0, 0, 0)
+        question = head + _name(self._name) + struct.pack(">HH", A, IN)
+        try:
+            self._socket.sendto(question, (GROUP, PORT))
+        except OSError:
+            pass  # no network yet
+
+    def _look(self, packet):
+        """A router may repeat this station's own answers, so compare addresses."""
+        found = claims(packet, self._name)
+        if not self.claimed and any(one not in self._own for one in found):
+            self.claimed = True
+            print("Another device answers to this station's name", file=sys.stderr)
 
     def _run(self):
-        look = 0
+        look = ask = 0
         while self._open:
             if time.monotonic() >= look:
                 self._join()
                 look = time.monotonic() + 5
+            if time.monotonic() >= ask:
+                self._ask()
+                ask = time.monotonic() + ASK
             try:
                 packet, (sender, port) = self._socket.recvfrom(9000)
             except TimeoutError:
@@ -123,8 +175,12 @@ class Name:
             if not any(near in network for network in NETWORKS):
                 continue
             own, once = address(sender), port != PORT
+            if own.startswith("127."):
+                continue
+            self._own.add(own)
+            self._look(packet)
             reply = answer(packet, self._name, own, once)
-            if reply is None or own.startswith("127."):
+            if reply is None:
                 continue
             try:
                 self._socket.sendto(reply, (sender, port) if once else (GROUP, PORT))

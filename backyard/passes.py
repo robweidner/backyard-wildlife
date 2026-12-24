@@ -9,6 +9,7 @@ import hmac
 import json
 import re
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -16,6 +17,7 @@ from collections import OrderedDict
 from .sightings import read_private, write_private
 
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+NAME = f"[{LETTERS.lower()}]{{4}}"  # the last part of the .local name
 LIFE = 90 * 86400
 RENEW = 3600  # save "last seen" at most this often, to spare the memory card
 NONCE = 60
@@ -73,6 +75,10 @@ def label(text):
     return text
 
 
+class Damaged(ValueError):
+    """The card code cannot be read, and only a new card can replace it."""
+
+
 class Passes:
     def __init__(self, folder, now=time.time, clock=time.monotonic):
         self._path = folder / "passes.json"
@@ -85,29 +91,72 @@ class Passes:
         self._senders = OrderedDict()  # sender: the same
         self._lent = None  # [code, deadline, device], only while setup lasts
         self.new_card = None
-        card = read_private(folder / "card.code", 64)
-        if card is None:
-            self.new_card = grouped(card_code())
-            card = self.new_card.encode()
-            write_private(folder / "card.code", card)
-        self._card = tidy(card.decode("ascii"))
-        if not re.fullmatch(f"[{LETTERS}]{{16}}", self._card):
-            raise ValueError("Invalid card code")
-        saved = read_private(self._path)
-        if saved is None:
-            self._saved = {
-                "v": 1,
-                "name": self._first_name(folder),
-                "next": 1,
-                "home_clips": False,
-                "near_screen": False,
-                "devices": [],
-            }
-            self._save(self._saved)
-        else:
-            self._saved = json.loads(saved)
-            if self._saved["v"] != 1:
+        try:
+            card = read_private(folder / "card.code", 64)
+            if card is None:
+                self.new_card = grouped(card_code())
+                card = self.new_card.encode()
+                write_private(folder / "card.code", card)
+            self._card = tidy(card.decode("ascii"))
+            if not re.fullmatch(f"[{LETTERS}]{{16}}", self._card):
+                raise ValueError
+        except ValueError:
+            raise Damaged("The file card.code cannot be used") from None
+        name = None
+        try:
+            self._saved = self._read()
+        except (ValueError, KeyError, TypeError, RecursionError):
+            # Nobody stays connected, but the name on the printed card still works.
+            print("The connected devices could not be read", file=sys.stderr)
+            name = self._old_name()
+            self._path.replace(self._path.with_suffix(".damaged"))
+            self._saved = None
+        if self._saved is None:
+            self._save(
+                {
+                    "v": 1,
+                    "name": name or self._first_name(folder),
+                    "next": 1,
+                    "home_clips": False,
+                    "near_screen": False,
+                    "devices": [],
+                }
+            )
+
+    def _read(self):
+        """The saved file, or None. Anything it cannot use is a ValueError or so."""
+        data = read_private(self._path)
+        if data is None:
+            return None
+        saved = json.loads(data)
+        if (
+            saved["v"] != 1
+            or not re.fullmatch(NAME, saved["name"])
+            or type(saved["next"]) is not int
+            or type(saved["home_clips"]) is not bool
+            or type(saved["near_screen"]) is not bool
+        ):
+            raise ValueError("Unknown pairing file")
+        for one in saved["devices"]:
+            if (
+                not {"device", "label", "role", "hash", "seen", "expires"} <= {*one}
+                or type(one["device"]) is not int
+                or type(one["expires"]) is not int
+                or type(one["seen"]) is not int
+                or one["role"] not in ("owner", "viewer")
+                or not re.fullmatch(r"[0-9a-f]{64}", one["hash"])
+                or not isinstance(one["label"], str)
+            ):
                 raise ValueError("Unknown pairing file")
+        return saved
+
+    def _old_name(self):
+        try:
+            text = self._path.read_bytes()[:65536].decode("ascii", "replace")
+        except OSError:
+            return None
+        found = re.search(rf'"name": "({NAME})"', text)
+        return found and found[1]
 
     @staticmethod
     def _first_name(folder):
@@ -116,7 +165,7 @@ class Passes:
         if name is None:
             return card_code()[:4].lower()
         name = name.decode("ascii").strip()
-        if not re.fullmatch(f"[{LETTERS.lower()}]{{4}}", name):
+        if not re.fullmatch(NAME, name):
             raise ValueError("Invalid station name")
         return name
 
@@ -320,15 +369,31 @@ class Passes:
             if kept != self._saved["devices"]:
                 self._update(devices=kept)
 
-    def renew_card(self, nonce, erase=False):
-        """Replace the card code. The page that asked works out the same one."""
+    def renew_card(self, nonce, note=None):
+        """Replace the card code. The page that asked works out the same one.
+
+        For an erase, `note` first saves the new code with the wish. After that the
+        erase can always be finished, whatever fails here.
+        """
         with self._lock:
             code = next_card(self._card, nonce)
-            if erase:
-                self._join = self._lent = None
-                self._update(devices=[], home_clips=False, near_screen=False)
-            write_private(self._path.with_name("card.code"), grouped(code).encode())
-            self._card = code
+            if note:
+                note(grouped(code))
+                return self.empty(code)
+            self._replace(code)
+
+    def _replace(self, code):
+        write_private(self._path.with_name("card.code"), grouped(code).encode())
+        self._card = code
+
+    def empty(self, code):
+        """Forget every device and choice, and take the new card code."""
+        with self._lock:
+            self._join = self._lent = None
+            self._update(devices=[], home_clips=False, near_screen=False)
+            code = tidy(code)
+            if code != self._card and re.fullmatch(f"[{LETTERS}]{{16}}", code):
+                self._replace(code)
 
     def add_viewer(self):
         with self._lock:

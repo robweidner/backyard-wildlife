@@ -1,7 +1,7 @@
 // The page a station serves on its own network. Plain HTTP, no other sites.
 import { ask, el, field, Refused, watch, ago } from "./view.js";
 import { hex, hmac } from "./sha256.js";
-import { cardPicture, nextCard, SCREEN, setUp } from "./setup.js";
+import { cardPicture, CLAIMED, nextCard, SCREEN, setUp } from "./setup.js";
 import { touchKeys } from "./keys.js";
 
 const CONSENT = "2026-12-draft-1"; // the version of the clip text below
@@ -417,6 +417,7 @@ const TROUBLE = {
   microphone: "The microphone is not connected. Plug it back in, and listening starts again.",
   listening: "Listening keeps stopping. Unplug the box, wait ten seconds, and plug it in again. If that does not help, choose Change setup.",
 };
+const UNSAVED = "This works now, but the box could not save it. It keeps trying. If the box restarts before then, it goes back to how it was.";
 /** Things only a box that runs by itself can do. */
 function boxSection(box, { act, set, again }) {
   const phonesOff = act("Turn off watching on phones", async () => {
@@ -428,7 +429,8 @@ function boxSection(box, { act, set, again }) {
       ],
       yes: "Turn off",
     });
-    if (agreed && (await change("home-viewing", "off"))) screen(el("h1", {}, "Watching on phones is off"), el("p", {}, "The box keeps listening."));
+    const done = agreed && (await change("home-viewing", "off"));
+    if (done) screen(el("h1", {}, "Watching on phones is off"), el("p", {}, "The box keeps listening."), done.unsaved ? el("p", { class: "why" }, UNSAVED) : null);
   });
   const phonesOn = act("Turn on watching on phones", async () => {
     const agreed = await ask({
@@ -452,6 +454,8 @@ function boxSection(box, { act, set, again }) {
     "section",
     { id: "box" },
     el("h2", {}, "The box"),
+    box.claimed ? el("p", { class: "why", role: "alert" }, CLAIMED) : null,
+    box.unsaved ? el("p", { class: "why" }, UNSAVED) : null,
     box.problem ? el("p", { class: "why" }, TROUBLE[box.problem] ?? TROUBLE.listening) : null,
     el("p", {}, box.listening ? "Listening is on." : "Listening is paused. The microphone is off."),
     act(box.listening ? "Pause listening" : "Turn listening on again", set("listening", box.listening ? "off" : "on")),
@@ -473,15 +477,16 @@ async function newCard(action, box) {
   try {
     ({ nonce } = await prove(action));
   } catch (error) {
-    if (error instanceof Refused || !error.nonce) throw error;
-    ({ nonce } = error); // no answer came, so the box may have done it or not
+    // A plain no came before any change. After anything else, a new code may count.
+    if (!error.nonce || (error instanceof Refused && error.status < 500)) throw error;
+    ({ nonce } = error);
     sure = false;
   }
   hold("");
   screen(
-    el("h1", {}, title),
-    el("p", {}, action === "erase" ? "Its birds, settings and connected devices are gone, and the old card no longer works. Whoever sets it up next needs this new card." : "The old card no longer works. Devices that are connected stay connected."),
-    sure ? null : el("p", { class: "why" }, "The box did not answer. Try this code first. If it is refused, the old card still works."),
+    el("h1", {}, sure ? title : "Keep both cards for now"),
+    !sure ? null : el("p", {}, action === "erase" ? "Its birds, settings and connected devices are gone, and the old card no longer works. Whoever sets it up next needs this new card." : "The old card no longer works. Devices that are connected stay connected."),
+    sure ? null : el("p", { class: "why" }, "The box did not say that it finished. Save this new code and keep the old card. Try the new code first. If it is refused, the old card still works." + (action === "erase" ? " Before you give the box away, check that it asks to be set up." : "")),
     cardPicture(nextCard(old, nonce), box?.address ?? location.origin + "/", qr),
     el("p", {}, "Print this page or take a photo before you leave it. It is not shown again."),
     el("div", { class: "row" }, el("button", { class: "main", type: "button", onclick: () => window.print() }, "Print"), el("button", { type: "button", onclick: () => begin() }, "I have saved it")),
@@ -511,6 +516,7 @@ const REASONS = {
   update_needed: "The box needs an update before it can share. Bird names are then shared again by themselves, unless you turn sharing off. Sound clips stay off.",
   no_answer: "The sharing service did not answer for 14 days, so the box stopped trying.",
   not_erased: "The sharing service did not confirm the deletion for 14 days, so the box stopped asking. What was shared may still be online. Sign in to the sharing site to delete it.",
+  asked_again: "Sharing and sound clips were turned off, because the box asked everyone at home for their agreement again. You can turn them on again here. What was shared before is still online until you delete it.",
   not_saved: "The box could not read or save its sharing settings, so it started with sharing and sound clips off. What was shared before may still be online. You can delete it on the sharing site.",
   denied: "The code was refused on the sharing site.",
   expired: "The code ran out before anyone approved it.",

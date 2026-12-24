@@ -5,8 +5,10 @@ window is resampled here before it is scored. Model outputs are scores from 0 to
 """
 
 import csv
+import fcntl
 import hashlib
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
@@ -101,12 +103,24 @@ def verify(name, path=None):
     return path
 
 
+@contextmanager
+def _alone():
+    """One download at a time, also between two programs. The next one waits."""
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(DATA, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
+@_alone()
 def fetch(progress=None):
     """Download what is missing and check everything.
 
     progress(done, checking) receives the bytes that are here so far.
     """
-    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     for left in DATA.glob("part-*"):  # from a download that lost power
         left.unlink()
     done = 0

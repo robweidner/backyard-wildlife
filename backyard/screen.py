@@ -34,6 +34,25 @@ ASK = 10  # seconds between checks that the station still answers
 PATIENCE = 180  # how long a start may take before the screen says it failed
 WAITS = (2, 5, 10, 30)  # before a browser that ended by itself starts again
 STEADY = 60
+# The station's pages need nothing from outside, so the browser may reach only this
+# computer. The switches stop what they can. The last two lines stop the rest: a
+# proxy that is not there, and no names. docs/services.md says what remains.
+QUIET = [
+    "--disable-sync",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-extensions",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--disable-breakpad",
+    "--no-pings",
+    "--no-default-browser-check",
+    "--disable-features=MediaRouter,OptimizationHints,Translate,"
+    "AutofillServerCommunication,NetworkTimeServiceQuerying",
+    "--proxy-server=http://127.0.0.1:9",
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+]
 STARTING = {"title": "The box is starting", "text": "This can take a minute or two."}
 FAILED = {
     "title": "The box is not running",
@@ -69,16 +88,19 @@ def wanted(folder):
     """What the station wants on its screen, or None if it said nothing usable."""
     try:
         value = json.loads(read_private(folder / SHOWN) or b"null")
+        if type(value.get("sign")) is int and 0 < value["sign"] < 65536:
+            return {k: value[k] for k in ("title", "text", "sign")}
         if ADDRESS.fullmatch(value.get("url", value.get("settings"))):
             return value
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
     return None
 
 
 def answers(value):
     """Whether the station behind this address is still there."""
-    port = urlsplit(value.get("url") or value["settings"]).port
+    port = value.get("sign")  # a station that cannot even open its page
+    port = port or urlsplit(value.get("url") or value["settings"]).port
     try:
         socket.create_connection(("127.0.0.1", port), 2).close()
         return True
@@ -120,7 +142,7 @@ def command(folder, autoplay=False, env=os.environ, which=shutil.which):
         "--kiosk",
         f"--user-data-dir={folder / BROWSER}",
         "--no-first-run",
-        "--disable-sync",
+        *QUIET,
         "--noerrdialogs",
         "--hide-crash-restore-bubble",
         "--password-store=basic",

@@ -203,7 +203,12 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 | `erase` | empty | Deletes the birds, the settings and every pass, and replaces the card code. Refused with `not_allowed` while sharing is on or the station still holds a key, because it could not ask the cloud for a deletion afterwards. |
 | `setup-…` | See [first setup](#first-setup) | One answer. Refused with `not_allowed` when setup is over. |
 
-`home-viewing`, `listening`, `setup-again` and `erase` work only on a station that runs as a service. Its settings then also have `box`: `listening`, `problem` (`null`, `microphone` or `listening`), `screen` and `address`.
+`home-viewing`, `listening`, `setup-again` and `erase` work only on a station that runs as a service. Its settings then also have `box`: `listening`, `problem` (`null`, `microphone` or `listening`), `screen`, `address`, `claimed` and `unsaved`.
+
+- `claimed` is true once another device answered for the station's `.local` name with an address that the station never had. The page must warn the owner.
+- `unsaved` is true while listening is paused or home viewing is off, but the station could not save that yet. The station must stop first and save second, and must keep trying. The reply to `listening` and `home-viewing` is then `{"v":1,"unsaved":true}` instead of 204.
+- `erase` first saves the wish together with the new card code. After a 503 or no reply to `erase` or `new-card`, the page must show the new code and say that either code may be the valid one.
+- `home-viewing` is refused with `not_allowed` during first setup.
 
 <!-- example: settings -->
 ```json
@@ -234,7 +239,7 @@ Browsers do not offer their built-in crypto functions on plain HTTP pages, so th
 
 - `user_code`, `verify_url` and `expires_s` appear only while the state is `linking`, so that a reloaded page can still show the link code. `expires_s` is the time left.
 - `station_id` appears only while the state is `confirm`. `share-confirm` needs it.
-- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off. The station must not write over settings it cannot read. It keeps trying to read them, and refuses to turn sharing on until it can. Then sharing is still off, and the station keeps only its key and a wanted erase.
+- `problem` says why sharing ended, why a link failed or why something was refused. It is a code from the [error table](#errors) or one of these: `denied` or `expired` for a link, `no_answer` after 14 days without a valid reply, `not_erased` when 14 days passed before the cloud confirmed an erase, and `not_saved` when the station could not read, trust or save its sharing settings at start, so sharing and clips started off, and `asked_again` when setup asked for the household's consent again and so turned them off. The station must not write over settings it cannot read. It keeps trying to read them, and refuses to turn sharing on until it can. Then sharing is still off, and the station keeps only its key and a wanted erase.
 - `erasing` is true from `share-erase` until the cloud confirms it, also while the station cannot read its settings and so cannot ask yet. Sharing cannot be turned on in that time.
 - `unsaved` is true while something that was turned off is off, but the station could not save that yet. The station must stop first and save second, and must keep trying to save.
 - `notice` is the cloud's closing notice, up to 500 characters of plain text.
@@ -246,18 +251,19 @@ Until setup is finished, a station that runs as a service answers the feed with 
 
 - Setup uses the same pairing, passes and proofs as everything else. There is no second way in, no default password and no open network.
 - `GET /v1/setup` is the only reply that contains the place, rounded to 0.1 degrees. It ends with setup. The feed and the settings never contain it.
+- Its reply also has `claimed`, as above, and `agreed`, which is true if an earlier consent is saved.
 - Each answer is saved at once. Setup goes on at the same step after a closed page or a power cut.
 
 | Action | Argument | Effect |
 | --- | --- | --- |
-| `setup-consent` | The version of the text shown | Records that the household agrees, and when. Must come first. Refused with `clock` while the station does not know the time. |
+| `setup-consent` | The version of the text shown | Turns off sharing, clips, sound on phones, weather and bats, then records that the household agrees, and when. If something cannot be turned off, nothing is recorded and the reply is 503. Must come first. Refused with `clock` while the station does not know the time. |
 | `setup-place` | Latitude, comma, longitude | Saves both, rounded to 0.1 degrees, and asks for the time zone again |
 | `setup-zone` | A time zone name | Confirms the time zone |
 | `setup-model` | The version of the terms shown | Records agreement and downloads the bird model |
 | `setup-test` | A listed microphone | Opens it for 12 seconds and reports only how loud it is |
 | `setup-microphone` | A microphone that was tested | Chooses it |
 | `setup-name` | 1 to 50 characters | The name on screens |
-| `setup-finish` | `home` or `no-home` | Ends setup and starts listening. `home` lets paired devices watch. With `no-home` every pass ends. |
+| `setup-finish` | `home` or `no-home` | Ends setup and starts listening. `home` lets paired devices watch. With `no-home` every pass ends, before the answer is saved. |
 | `setup-phone` | empty | Only from the station's own screen: returns a code that one phone can use to go on with setup |
 
 **The code from `setup-phone`** is made like a card code and is proved in the same way. It pairs one device, within 10 minutes. That device can then prove only `setup-…` actions with it. It ends when setup ends, when the screen asks for another, or when the station restarts. The reply that carries it goes only to a loopback address. The card code still works for everything.

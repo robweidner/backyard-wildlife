@@ -274,8 +274,35 @@ class PassTests(unittest.TestCase):
         self.assertEqual(self.make().card, self.p.card)
         self.assertEqual(len(self.p.devices()), 1)
         self.p.choose("home_clips", True)
-        self.p.renew_card(NONCE, erase=True)
+        noted = []
+        self.p.renew_card(NONCE, noted.append)  # an erase notes the new code first
+        self.assertEqual([passes.tidy(one) for one in noted], [self.p.card])
         self.assertEqual((self.p.devices(), self.p.choice("home_clips")), ([], False))
+
+    def test_a_damaged_list_of_devices_starts_again_with_the_same_name(self):
+        self.p.pair_owner("Phone")
+        name, card = self.p.name, self.p.card
+        path = self.root / "passes.json"
+        good = path.read_text()
+        for text in (
+            good[:-20], "[]", good.replace('"v": 1', '"v": 7'), "{" * 5000,
+            good.replace('"hash": "', '"hash": "x'), good.replace("owner", "king"),
+            good.replace('"next": 2', '"next": null'),
+        ):  # fmt: skip
+            with self.subTest(text[:60]):
+                path.write_text(text)
+                again = self.make()
+                self.assertEqual((again.devices(), again.card), ([], card))
+                if name in text:
+                    self.assertEqual(again.name, name)
+                self.assertEqual((self.root / "passes.damaged").read_text(), text)
+
+    def test_a_damaged_card_code_is_never_replaced_quietly(self):
+        path = self.root / "card.code"
+        path.write_text("YC7K")
+        with self.assertRaises(passes.Damaged):
+            self.make()
+        self.assertEqual(path.read_text(), "YC7K")
 
     def test_a_card_made_before_the_first_start(self):
         for name in ("passes.json", "card.code"):

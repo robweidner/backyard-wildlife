@@ -100,7 +100,7 @@ async function openAsScreen(page, box) {
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const title = (page, text) => expect(page.getByRole("heading", { level: 1, name: text, exact: true })).toBeVisible();
 const scan = (page, box) => page.goto(box.home + "#" + box.card);
-const PICTURES = "connect consent place place-found place-confirm model microphone microphone-test microphone-works finish done birds settings wrong-code no-clock no-microphone silent-microphone new-card".split(" ");
+const PICTURES = "connect consent place place-found place-confirm model microphone microphone-test microphone-works finish done birds settings wrong-code no-clock no-microphone silent-microphone new-card not-saved both-cards same-name".split(" ");
 const shoot = async (page, name) => {
   if (!shots) return;
   await page.screenshot({ path: join(shots, `${String(PICTURES.indexOf(name) + 1).padStart(2, "0")}-${name}.png`), fullPage: true });
@@ -543,6 +543,63 @@ later("An owner can pause, change setup, replace the card and erase the box", as
     await tap(page, "Connect");
     await expect(page.getByText("That card code did not match")).toBeVisible();
   }
+});
+
+later("A full memory card is said, and nothing is lost by it", async (box, device) => {
+  const page = await device();
+  await scan(page, box);
+  await tap(page, "Connect");
+  await answers(page);
+  await tap(page, "Finish and watch on phones");
+  await birds(page);
+  await tap(page, "Settings");
+  await title(page, "Settings");
+  await box.say("full");
+  await tap(page, "Pause listening");
+  await page.getByRole("textbox", { name: "Card code" }).fill(box.card);
+  await tap(page, "Continue");
+  await expect(page.getByText("Listening is paused")).toBeVisible();
+  await expect(page.getByText("the box could not save it")).toBeVisible();
+  assert(!existsSync(join(box.state, "PAUSE")));
+  await fits(page);
+  await shoot(page, "not-saved");
+  // An erase that could not start: the page shows both ways on.
+  await tap(page, "Erase this box");
+  await tap(page, "Erase everything");
+  await title(page, "Keep both cards for now");
+  await expect(page.locator(".big")).toHaveText(/^\w{4}(-\w{4}){3}$/);
+  assert.notEqual((await page.locator(".big").textContent()).trim(), box.card);
+  assert.equal(box.file("card.code").trim(), box.card.trim());
+  await fits(page);
+  await shoot(page, "both-cards");
+  await box.say("free");
+});
+
+later("Another device with the box's name is a warning", async (box, device) => {
+  const page = await device();
+  await scan(page, box);
+  await tap(page, "Connect");
+  await title(page, "Before it listens");
+  const warning = page.getByText("another device on your Wi-Fi also answers");
+  await expect(warning).toHaveCount(0);
+  await box.say("rival");
+  await expect(warning).toBeVisible({ timeout: 10000 });
+  await fits(page);
+  await shoot(page, "same-name");
+  await answers(page);
+});
+
+later("Agreeing again says what it turns off", async (box, device) => {
+  const page = await device();
+  const again = page.getByText("Agreeing here again turns off");
+  await scan(page, box);
+  await tap(page, "Connect");
+  await title(page, "Before it listens");
+  await expect(again).toHaveCount(0);
+  await consent(page);
+  await title(page, "Where is the box?");
+  await tap(page, "Back");
+  await expect(again).toBeVisible();
 });
 
 const failed = [];
