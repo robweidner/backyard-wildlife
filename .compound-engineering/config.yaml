@@ -15,10 +15,15 @@ autonomous_trusted_authors: ['chatgpt-codex-connector[bot]']
 autonomous_overrides:
   - { author: 'chatgpt-codex-connector[bot]', max: report }
 
+# Reviews may also use a second AI provider, such as Codex when Claude runs the review.
+# That provider receives the code under review. Set this to off to stop it.
+cross_model_review_mode: auto
+
 # Run from a clean copy. None of these opens a microphone or reads a real station's files.
+# The browser check runs every tests/*.mjs file, even after one fails.
 autonomous_checks:
   - { run: 'uv venv -q --python 3.11 .venv && uv pip install -q -p .venv -r requirements.txt && mkdir -p "$TMPDIR/home" && HOME="$TMPDIR/home" .venv/bin/python -m unittest discover -s tests' }
-  - { run: 'npm install --no-save --package-lock=false @playwright/test@1.66.1 && BROWSER_CHANNEL=chrome node tests/*.mjs', paths: "web/* tests/*.mjs" }
+  - { run: 'npm install --no-save --package-lock=false @playwright/test@1.66.1 && export BROWSER_CHANNEL=chrome && failed=0 && for f in tests/*.mjs; do echo "Running $f"; node "$f" || failed=1; done && test "$failed" = 0', paths: "web/* tests/*.mjs" }
   - { run: python3 -m backyard --check }
 
 # Changes to these files wait for the maintainer at every profile.
