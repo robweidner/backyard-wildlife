@@ -108,6 +108,8 @@ To uninstall, stop the process. If you opted into the timer, [disable it](docs/u
 
 ## Development
 
+On every pull request, GitHub Actions runs the offline tests on Linux with Python 3.11 on x86-64 and Python 3.13 on ARM64. Both jobs install only prebuilt wheels from `requirements.txt`.
+
 Use the listening dependencies for the Python tests. They use fixtures and disposable signing keys. They do not open a microphone or download models. One test scores generated wind, water and television-like sound with the real model. It runs only where the model files were fetched. `python -m tools.bench` times the models on the same generated sound. The update tests require OpenSSH. WAV replay works without any external encoder. FFmpeg is only needed for the optional mixed-call comparison.
 
 ```sh
