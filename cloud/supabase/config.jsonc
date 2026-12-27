@@ -1,0 +1,79 @@
+// Local settings for the Yard Chorus sharing service.
+// Ports start at 55421 so this can run beside other local projects.
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "yard-chorus",
+  "api": {
+    "enabled": true,
+    "port": 55421,
+    "schemas": ["public"],
+    "extra_search_path": ["public"],
+    "max_rows": 1000
+  },
+  "db": {
+    "port": 55422,
+    "shadow_port": 55420,
+    "health_timeout": "2m",
+    "major_version": 17,
+    "pooler": { "enabled": false, "port": 55429 },
+    "migrations": { "enabled": true, "schema_paths": [] },
+    "seed": { "enabled": false }
+  },
+  "realtime": { "enabled": false },
+  "studio": { "enabled": false, "port": 55423 },
+  "local_smtp": { "enabled": true, "port": 55424 },
+  "storage": {
+    "enabled": true,
+    "file_size_limit": "1MiB",
+    "s3_protocol": { "enabled": false },
+    "analytics": { "enabled": false },
+    "vector": { "enabled": false }
+  },
+  "auth": {
+    "enabled": true,
+    "site_url": "http://127.0.0.1:8790",
+    "additional_redirect_urls": [],
+    "jwt_expiry": 3600,
+    "enable_refresh_token_rotation": true,
+    "refresh_token_reuse_interval": 10,
+    // Closed. The sign-in function creates accounts for approved and invited people.
+    "enable_signup": false,
+    "enable_anonymous_sign_ins": false,
+    "enable_manual_linking": false,
+    "rate_limit": {
+      "email_sent": 100,
+      "token_refresh": 150,
+      "sign_in_sign_ups": 100,
+      "token_verifications": 100
+    },
+    "email": {
+      "enabled": true,
+      "double_confirm_changes": true,
+      "enable_confirmations": true,
+      // As long as a code works, so that nobody can cancel someone's live code by
+      // asking for another. claim_code in the migration lifts it after a sign-in.
+      "max_frequency": "10m",
+      "otp_length": 6,
+      "otp_expiry": 600,
+      "template": {
+        "magic_link": {
+          "subject": "Your Yard Chorus code",
+          "content_path": "./supabase/templates/code.html"
+        }
+      }
+    }
+  },
+  "edge_runtime": {
+    "enabled": true,
+    "policy": "per_worker",
+    "inspector_port": 55483,
+    "deno_version": 2
+  },
+  // Each function checks its caller itself: a station key, nothing, or the cleanup token.
+  "functions": {
+    "box": { "verify_jwt": false },
+    "sign-in": { "verify_jwt": false },
+    "cleanup": { "verify_jwt": false }
+  },
+  "analytics": { "enabled": false, "port": 55427 }
+}

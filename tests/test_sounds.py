@@ -2,12 +2,17 @@
 machine where the model files were fetched, so the default checks need no download."""
 
 import io
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
-from backyard import audio, models, overlap
+from backyard import audio, listener, models, overlap
+from backyard.sightings import Sightings
 from tools import bench
 
 FETCHED = all((models.DATA / name).is_file() for name in models.FILES)
@@ -117,6 +122,44 @@ class GeneratedSoundTests(unittest.TestCase):
         self.assertGreaterEqual(prior["Cardinalis cardinalis"], overlap.LOCAL)
         self.assertLess(prior.get("Pica pica", 0), overlap.LOCAL)
         self.assertNotIn("Homo sapiens", prior)
+
+    @unittest.skipUnless(FETCHED, "model files not fetched on this machine")
+    def test_the_clip_path_with_the_real_model(self):
+        """No generated sound matches a bird, so the match itself is made up here."""
+        model = models.Model(40.0, -75.0)
+        cases = (("running water", 60, True), ("running water", 0, False),
+                 ("television voice", 60, False))  # fmt: skip
+        for sound, seconds, shared in cases:
+            with self.subTest(sound, seconds=seconds):
+                pcm = bench.window(sound, 1)
+                views, one = [], []
+                overlap.analyze(model, pcm, 20, True, human=views)
+                overlap.analyze(model, pcm, 20, False, human=one)
+                self.assertEqual(one, views[:1])
+                with tempfile.TemporaryDirectory() as folder:
+                    birds = Sightings(
+                        Path(folder),
+                        {},
+                        "Garden",
+                        app="0",
+                        hold=0,
+                        clock_ok=lambda: True,
+                    )
+                    birds.keep_clips("home", True)
+                    birds.keep_clips("share", True)
+                    station = listener.Listener(
+                        SimpleNamespace(clips=False, timing=False, overlap=False),
+                        {}, Path(folder), birds,
+                    )  # fmt: skip
+                    now, begin = int(time.time()), time.monotonic()
+                    birds.window(0, begin + 1, now, True)
+                    birds.window(1, begin + 4, now, overlap.clear(one))
+                    key = birds.add(now, "Cardinalis cardinalis")
+                    deadline = time.monotonic() + seconds
+                    station.keep(model, key, 1, pcm, one, False, 0.1, deadline)
+                    birds.window(2, begin + 7, now, True)
+                    self.assertEqual(len(birds.clip(key)), 192044)
+                    self.assertEqual(birds.cleared_clip(key) is not None, shared)
 
 
 if __name__ == "__main__":
