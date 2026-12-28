@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Get started with Yard Chorus | Backyard Wildlife</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="start.css" />
+    <script defer src="parts.js"></script>
+    <script defer src="start.js"></script>
+  </head>
+  <body id="top">
+    <header>
+      <a class="brand" href="#top">
+        <svg aria-hidden="true" viewBox="0 0 48 40" width="48" height="40">
+          <path fill="currentColor" d="M2 31l13-13q6-9 12-8l-4-9q14 4 14 14l7 3-7 2Q34 34 21 32l-2 6h-3l2-7-5-3z"/>
+          <path fill="#e78847" d="M12 25q8-12 16-8-5 12-16 8"/>
+          <circle cx="32" cy="14" r="2" fill="white"/>
+        </svg>
+        Yard Chorus
+      </a>
+      <nav aria-label="Start guide">
+        <a href="#demo">Demo</a>
+        <a href="#parts">Parts</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#help">Help</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div>
+          <a class="label" href="https://github.com/robweidner/backyard-wildlife/releases/tag/v0.1.1">Backyard Wildlife · v0.1.1 source preview</a>
+          <h1>Who’s singing in your yard?</h1>
+          <p>
+            Yard Chorus listens for bird calls with a Raspberry Pi and a USB microphone.
+            Tap a bird on the screen for a tip on how to recognize its song.
+          </p>
+          <p>
+            Bird names are predictions. The station counts species over five minutes. It can’t count individual birds.
+          </p>
+          <a class="button" href="#demo">Try the demo <span aria-hidden="true">↓</span></a>
+          <a class="secondary" href="#setup">Set up a Pi</a>
+        </div>
+        <figure>
+          <a href="demo.jpg">
+            <img src="demo.jpg" width="1280" height="800"
+              alt="Enlarge the demo screen. The Northern Cardinal card shows a listening tip above four recent species." />
+          </a>
+          <figcaption>
+            Simulated detections. Tap to enlarge. <a href="#credits">Photo credits</a>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section id="demo" class="chapter">
+        <div>
+          <h2>Try the demo</h2>
+          <p>You can use a Mac or Linux computer with Python 3.11 or newer. You don’t need a Pi or a microphone.</p>
+        </div>
+        <div>
+          <ol>
+            <li>
+              Download the <a href="https://github.com/robweidner/backyard-wildlife/releases/download/v0.1.1/backyard-wildlife-v0.1.1-source.zip">v0.1.1 source ZIP</a>.
+              Extract the files.
+            </li>
+            <li>
+              Open a terminal in the extracted folder. Run each command.
+              <pre><code>python3 -m backyard --check
+python3 -m backyard --demo</code></pre>
+            </li>
+            <li>
+              Open the private link from the terminal in Chromium on the same computer.
+              Keep the link private.
+            </li>
+            <li>Tap a bird to hold its card. Tap <b>Resume</b> to see the next bird.</li>
+          </ol>
+          <p>Press <kbd>Ctrl+C</kbd> in the terminal to stop. The demo uses sample weather and contains no recordings.</p>
+        </div>
+      </section>
+
+      <section id="parts">
+        <h2>Parts for a listening station</h2>
+        <p>
+          “Should work” means the part fits the setup instructions.
+          We reserve “Tested” for parts that ran on a real station.
+          The dates show when we reviewed the list.
+          Check the <a href="https://www.raspberrypi.com/documentation/computers/getting-started.html">Raspberry Pi hardware guide</a> for your model.
+        </p>
+        <ul id="kit"></ul>
+        <template id="part">
+          <li>
+            <div><h3></h3><span class="status"></span></div>
+            <div><p class="purpose"></p><p class="alternative"></p></div>
+            <small>Checked <time></time></small>
+          </li>
+        </template>
+        <noscript>Enable JavaScript to see the parts list.</noscript>
+      </section>
+
+      <section id="setup" class="chapter">
+        <div>
+          <h2>Set up a Pi</h2>
+          <p>
+            This preview needs a terminal. The <a href="https://github.com/robweidner/backyard-wildlife/issues/17">microSD image</a>
+            and <a href="https://github.com/robweidner/backyard-wildlife/issues/14">one-command installer</a> aren’t available yet.
+          </p>
+        </div>
+        <div>
+          <h3>Choose a screen</h3>
+          <p>
+            The box and screen can be separate. Use a touchscreen or connect a TV or monitor to the Pi with HDMI.
+            The browser runs on the Pi. This version has no remote TV pairing or
+            <a href="https://github.com/robweidner/backyard-wildlife/issues/21">phone or tablet viewing</a>, even on your home network.
+          </p>
+          <ol>
+            <li>Use 64-bit Raspberry Pi OS with a desktop, Chromium and Python 3.11 or 3.13. Check the time zone.</li>
+            <li>
+              <b>Ask everyone at home to agree before you start listening.</b>
+              Read <a href="#privacy">what the station keeps</a>.
+              Put the microphone away from private conversations.
+            </li>
+            <li>
+              Extract the <a href="https://github.com/robweidner/backyard-wildlife/releases/download/v0.1.1/backyard-wildlife-v0.1.1-source.zip">source ZIP</a> on the Pi. Follow
+              <a href="https://github.com/robweidner/backyard-wildlife/blob/v0.1.1/README.md#listen-on-a-pi">Listen on a Pi</a>
+              to install the software. Read the <a href="#credits">model terms</a> before you download the model.
+              Use your microphone and approximate location in the listening command.
+            </li>
+            <li>Open the private link from the terminal in Chromium on the Pi. Look for <b>Listening</b>.</li>
+          </ol>
+          <p>
+            <b>Closing the browser leaves the microphone on.</b>
+            Press <kbd>Ctrl+C</kbd> in the terminal to stop listening.
+          </p>
+        </div>
+      </section>
+
+      <section id="privacy" class="chapter">
+        <h2>What the station keeps</h2>
+        <div>
+          <h3>Sound</h3>
+          <p>
+            The microphone picks up nearby sounds, including speech. The station checks three seconds at a time.
+            It doesn’t upload audio. By default, it keeps no clips.
+          </p>
+          <p>
+            With <code>--clips</code>, the station keeps up to 48 bird clips and 12 dog clips in memory.
+            Clips expire when the session ends or after 24 hours, whichever comes first.
+            <b>Clips can contain voices.</b> Anyone near the screen may hear them.
+          </p>
+          <h3>Local history</h3>
+          <p>
+            The Pi saves up to 150 bird matches and 512 events per wildlife log. These logs contain no audio.
+            The screen hides entries after 24 hours. They can stay on disk longer.
+            <a href="https://github.com/robweidner/backyard-wildlife/blob/v0.1.1/README.md#privacy-and-storage">How to clear the log</a>
+          </p>
+          <h3>Optional weather</h3>
+          <p>
+            With <code>--weather</code>, the Pi sends Open-Meteo your coordinates rounded to one decimal place.
+            Open-Meteo also sees your public IP address.
+          </p>
+        </div>
+      </section>
+
+      <section id="help" class="chapter">
+        <h2>Need help?</h2>
+        <div>
+          <p>
+            Check <a href="https://github.com/robweidner/backyard-wildlife/issues">GitHub issues</a> for similar problems.
+            Include your software version, operating system and steps to repeat the problem with the demo.
+            Keep private links, logs, location, photos and audio out of reports.
+          </p>
+          <h3 id="credits">Terms and credits</h3>
+          <p>
+            The <a href="https://github.com/robweidner/backyard-wildlife/blob/v0.1.1/README.md#credits-and-terms">Apache 2.0 license</a> covers the original code.
+          </p>
+          <p>
+            <a href="https://github.com/birdnet-team/BirdNET-Analyzer#license">BirdNET 2.4 model</a> ·
+            <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>.
+            The free <a href="https://open-meteo.com/en/terms">Open-Meteo service</a> is for non-commercial use.
+            Weather data · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+          </p>
+          <p>
+            Each guide photo has its own license.
+            See the <a href="https://github.com/robweidner/backyard-wildlife/blob/v0.1.1/web/guide/Credits.txt">photo sources and licenses</a>.
+            The demo shows a chickadee by Dan Pancamo (CC BY-SA 2.0)
+            and a cardinal, jay and wren by Rhododendrites (CC BY-SA 4.0).
+          </p>
+          <a href="#top">Back to the start ↑</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
